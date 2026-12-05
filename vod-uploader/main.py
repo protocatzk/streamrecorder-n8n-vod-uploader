@@ -15,6 +15,7 @@ from datetime import datetime
 import aiohttp
 from aiohttp import web, ClientSession, ClientTimeout, ClientError, ClientPayloadError
 from telethon import TelegramClient, events, Button
+from telethon.sessions import StringSession
 from telethon.tl.types import DocumentAttributeVideo, DocumentAttributeFilename
 from dotenv import load_dotenv, find_dotenv
 from fast_uploader import fast_upload_file, get_video_metadata, parse_duration_to_seconds
@@ -55,6 +56,9 @@ BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
 if not BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN Umgebungsvariable oder in .env fehlt!")
 
+USER_SESSION_STRING = os.getenv('TELEGRAM_USER_SESSION_STRING', '').strip() or None
+USER_SESSION_FILE = os.getenv('TELEGRAM_USER_SESSION_FILE', '').strip() or None
+
 DEFAULT_CHAT_ID = os.getenv('TELEGRAM_CHAT_ID')
 if not DEFAULT_CHAT_ID:
     raise ValueError("TELEGRAM_CHAT_ID Umgebungsvariable oder in .env fehlt!")
@@ -62,9 +66,16 @@ if not DEFAULT_CHAT_ID:
 DEFAULT_FORUM_CHAT_ID = os.getenv('TELEGRAM_FORUM_CHAT_ID')
 FORWARD_DROP_AUTHOR = os.getenv('FORWARD_DROP_AUTHOR', 'true').lower() in ('true', '1', 'yes')
 
-# Maximale Dateigröße vor dem Aufteilen (1.8 GB) und Zielgröße pro Segment (1.4 GB für sicheren VBR-Puffer)
-SPLIT_THRESHOLD_BYTES = int(1.8 * 1024 * 1024 * 1024)   # 1.8 GB = 1.932.735.283 Bytes
-TARGET_PART_SIZE_BYTES = int(1.4 * 1024 * 1024 * 1024)  # 1.4 GB = 1.503.238.553 Bytes
+# Maximale Dateigröße vor dem Aufteilen und Zielgröße pro Segment
+# Bot-Limit: 2000 MiB -> 1.8 GiB / 1.4 GiB; Premium-User-Limit: 4000 MiB -> 3.7 GiB / 3.2 GiB
+BOT_SPLIT_THRESHOLD_BYTES = int(1.8 * 1024 * 1024 * 1024)
+BOT_TARGET_PART_SIZE_BYTES = int(1.4 * 1024 * 1024 * 1024)
+PREMIUM_SPLIT_THRESHOLD_BYTES = int(3.7 * 1024 * 1024 * 1024)
+PREMIUM_TARGET_PART_SIZE_BYTES = int(3.2 * 1024 * 1024 * 1024)
+SPLIT_THRESHOLD_BYTES = BOT_SPLIT_THRESHOLD_BYTES
+TARGET_PART_SIZE_BYTES = BOT_TARGET_PART_SIZE_BYTES
+UPLOAD_SPLIT_THRESHOLD_GB_RAW = os.getenv('UPLOAD_SPLIT_THRESHOLD_GB', '').strip()
+UPLOAD_TARGET_PART_GB_RAW = os.getenv('UPLOAD_TARGET_PART_GB', '').strip()
 PARALLEL_WORKERS = int(os.getenv('PARALLEL_UPLOAD_WORKERS', '3'))
 FFMPEG_THREADS = int(os.getenv('FFMPEG_THREADS', '2'))
 ALLOWED_DASHBOARD_USERS = os.getenv('ALLOWED_DASHBOARD_USERS', '@Ripperchieff,@x42067')
@@ -192,6 +203,10 @@ class BotState:
         self.waiting_count = 0
         self.telegram_client: TelegramClient | None = None
         self.bot_username: str = ""
+        self.user_client: TelegramClient | None = None
+        self.user_upload_enabled: bool = False
+        self.user_is_premium: bool = False
+        self.user_display_name: str = ""
         self.active_job: dict | None = None
         self.waiting_queue: list[dict] = []
         self.history: collections.deque = collections.deque(maxlen=30)
@@ -260,6 +275,41 @@ async def send_cookie_alert(alert_key: str, title: str, details: str = "") -> bo
         except Exception as exc:
             logger.warning(f"Konnte Cookie-Alert an '{target}' nicht senden: {exc}")
     return sent_any
+
+
+def get_upload_client() -> TelegramClient | None:
+    """Gibt den aktiven Upload-Client zurück (Premium User-Client falls aktiv, sonst Bot-Client)."""
+    if state.user_upload_enabled and state.user_client is not None:
+        return state.user_client
+    return state.telegram_client
+
+
+def get_split_limits() -> tuple[int, int]:
+    """Liefert (split_threshold_bytes, target_part_size_bytes) passend zum aktiven Upload-Client."""
+    if state.user_upload_enabled:
+        threshold = PREMIUM_SPLIT_THRESHOLD_BYTES
+        target = PREMIUM_TARGET_PART_SIZE_BYTES
+    else:
+        threshold = BOT_SPLIT_THRESHOLD_BYTES
+        target = BOT_TARGET_PART_SIZE_BYTES
+
+    if UPLOAD_SPLIT_THRESHOLD_GB_RAW:
+        try:
+            custom_threshold = int(float(UPLOAD_SPLIT_THRESHOLD_GB_RAW) * 1024 * 1024 * 1024)
+            if custom_threshold > 0:
+                threshold = custom_threshold if state.user_upload_enabled else min(custom_threshold, BOT_SPLIT_THRESHOLD_BYTES)
+        except ValueError:
+            pass
+
+    if UPLOAD_TARGET_PART_GB_RAW:
+        try:
+            custom_target = int(float(UPLOAD_TARGET_PART_GB_RAW) * 1024 * 1024 * 1024)
+            if custom_target > 0:
+                target = min(custom_target, threshold)
+        except ValueError:
+            pass
+
+    return threshold, target
 
 
 def remember_cancelled(key: str) -> None:
@@ -579,15 +629,21 @@ async def split_video_to_parts(
     job_id: str,
     initial_duration: float | None = None,
     cancel_check=None,
+    split_threshold_bytes: int | None = None,
+    target_part_size_bytes: int | None = None,
 ) -> list[str]:
     """
     Teilt ein Video deterministisch und robust so auf, dass JEDER resultierende Teil
-    garantiert unter SPLIT_THRESHOLD_BYTES (1.8 GB) liegt.
+    garantiert unter split_threshold_bytes liegt.
     Verwendet eine iterative Queue mit isolierten Unterordnern pro Split-Schritt,
     um Namenskollisionen, unvollständige Splits und Endlosschleifen auszuschließen.
     """
+    default_threshold, default_target = get_split_limits()
+    threshold_bytes = split_threshold_bytes if split_threshold_bytes is not None else default_threshold
+    target_bytes = target_part_size_bytes if target_part_size_bytes is not None else default_target
+
     total_size = os.path.getsize(input_file)
-    if total_size <= SPLIT_THRESHOLD_BYTES:
+    if total_size <= threshold_bytes:
         return [input_file]
 
     queue = [input_file]
@@ -605,13 +661,14 @@ async def split_video_to_parts(
             continue
 
         current_size = os.path.getsize(current_file)
-        if current_size <= SPLIT_THRESHOLD_BYTES:
+        if current_size <= threshold_bytes:
             verified_parts.append(current_file)
             continue
 
         split_step += 1
         current_mb = round(current_size / (1024 * 1024), 1)
-        logger.info(f"[{job_id}] Datei/Teil {os.path.basename(current_file)} ({current_mb} MB) überschreitet 1.8 GB Limit (Schritt {split_step})...")
+        threshold_gb = round(threshold_bytes / (1024 * 1024 * 1024), 2)
+        logger.info(f"[{job_id}] Datei/Teil {os.path.basename(current_file)} ({current_mb} MB) überschreitet {threshold_gb} GiB Limit (Schritt {split_step})...")
 
         part_dur = await get_video_duration(current_file)
         if not part_dur or part_dur <= 0:
@@ -622,7 +679,7 @@ async def split_video_to_parts(
                 part_dur = max(60.0, estimated_sec)
                 logger.info(f"[{job_id}] Dauer nicht direkt lesbar, geschätzt: ~{part_dur:.1f}s")
 
-        sub_count = max(2, math.ceil(current_size / TARGET_PART_SIZE_BYTES))
+        sub_count = max(2, math.ceil(current_size / target_bytes))
         segment_time = part_dur / sub_count
 
         step_dir = os.path.join(job_dir, f"split_step_{split_step}")
@@ -760,22 +817,35 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
         remember_cancelled(key)
 
         deleted = 0
-        if uploaded_message_ids and state.telegram_client is not None:
+        delete_client = get_upload_client() or state.telegram_client
+        if uploaded_message_ids and delete_client is not None:
             target_chat = chat_id
             try:
                 target_chat = int(chat_id)
             except (TypeError, ValueError):
                 pass
             try:
-                await state.telegram_client.delete_messages(target_chat, uploaded_message_ids)
+                await delete_client.delete_messages(target_chat, uploaded_message_ids)
                 deleted = len(uploaded_message_ids)
                 logger.info(
                     f"[{job_id}] {deleted} bereits gesendete Telegram-Teile gelöscht."
                 )
             except Exception as delete_err:
-                logger.warning(
-                    f"[{job_id}] Konnte gesendete Telegram-Teile nicht löschen: {delete_err}"
-                )
+                if state.telegram_client is not None and delete_client is not state.telegram_client:
+                    try:
+                        await state.telegram_client.delete_messages(target_chat, uploaded_message_ids)
+                        deleted = len(uploaded_message_ids)
+                        logger.info(
+                            f"[{job_id}] {deleted} bereits gesendete Telegram-Teile per Bot-Fallback gelöscht."
+                        )
+                    except Exception as fallback_err:
+                        logger.warning(
+                            f"[{job_id}] Konnte gesendete Telegram-Teile nicht löschen: {fallback_err}"
+                        )
+                else:
+                    logger.warning(
+                        f"[{job_id}] Konnte gesendete Telegram-Teile nicht löschen: {delete_err}"
+                    )
 
         state.history.appendleft({
             "job_id": job_id,
@@ -1049,14 +1119,27 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                 logger.warning(f"[{job_id}] Gespeicherte Videoteile fehlen, Aufteilung wird neu erstellt.")
                 upload_files = []
 
-            if not upload_files and actual_size > SPLIT_THRESHOLD_BYTES:
+            upload_client = get_upload_client()
+            if upload_client is None:
+                raise RuntimeError("Kein aktiver Telegram-Client für Upload verfügbar.")
+            split_threshold_bytes, target_part_size_bytes = get_split_limits()
+
+            if not upload_files and actual_size > split_threshold_bytes:
                 for stale_step in glob.glob(os.path.join(job_dir, "split_step_*")):
                     shutil.rmtree(stale_step, ignore_errors=True)
                 duration_sec = await get_video_duration(temp_video)
                 if not duration_sec:
                     duration_sec = parse_duration_to_seconds(duration)
 
-                split_parts = await split_video_to_parts(temp_video, job_dir, job_id, initial_duration=duration_sec, cancel_check=cancel_check)
+                split_parts = await split_video_to_parts(
+                    temp_video,
+                    job_dir,
+                    job_id,
+                    initial_duration=duration_sec,
+                    cancel_check=cancel_check,
+                    split_threshold_bytes=split_threshold_bytes,
+                    target_part_size_bytes=target_part_size_bytes,
+                )
                 total_parts = len(split_parts)
                 logger.info(f"[{job_id}] Finale Anzahl geprüfter Video-Teile: {total_parts}")
 
@@ -1142,7 +1225,8 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                 file_caption = part["caption"]
                 display_filename = part["filename"]
                 file_mb = round(os.path.getsize(file_to_upload) / (1024 * 1024), 1)
-                logger.info(f"[{job_id}] Sende {display_filename} ({file_mb} MB) zu Chat {chat_id} (Parallele Worker: {PARALLEL_WORKERS})...")
+                upload_mode_label = f"User-Session ({state.user_display_name})" if upload_client is state.user_client else "Bot-Client"
+                logger.info(f"[{job_id}] Sende {display_filename} ({file_mb} MB) zu Chat {chat_id} via {upload_mode_label} (Parallele Worker: {PARALLEL_WORKERS})...")
 
                 if state.active_job:
                     state.active_job['stage'] = 'uploading'
@@ -1205,14 +1289,14 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
 
                     # Paralleler Upload der 512KB Chunks über mehrere MTProto-Verbindungen
                     uploaded_handle = await fast_upload_file(
-                        client=state.telegram_client,
+                        client=upload_client,
                         file_path=file_to_upload,
                         max_workers=PARALLEL_WORKERS,
                         progress_callback=make_progress_callback(display_filename, part_idx, total_upload_files)
                     )
 
                     # Bereits hochgeladenen File-Handle mit Metadaten an den Chat senden
-                    msg = await state.telegram_client.send_file(
+                    msg = await upload_client.send_file(
                         entity=chat_id,
                         file=uploaded_handle,
                         caption=file_caption,
@@ -1225,7 +1309,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     raise
                 except Exception as upload_err:
                     logger.warning(f"[{job_id}] Paralleler Upload fehlgeschlagen ({upload_err}), starte sequentiellen Standard-Upload...", exc_info=True)
-                    msg = await state.telegram_client.send_file(
+                    msg = await upload_client.send_file(
                         entity=chat_id,
                         file=file_to_upload,
                         caption=file_caption,
@@ -1699,13 +1783,17 @@ async def handle_job_cancel(request):
 
 async def handle_health(request):
     is_busy = state.upload_lock.locked()
+    split_threshold_bytes, target_part_bytes = get_split_limits()
     return web.json_response({
         "status": "ok",
         "bot": "Ripperbot",
         "busy": is_busy,
         "queue_length": state.waiting_count,
-        "split_threshold_mb": 1800,
-        "target_part_size_mb": 1400,
+        "upload_mode": "user_premium" if state.user_upload_enabled else "bot",
+        "user_session_active": state.user_upload_enabled,
+        "user_is_premium": state.user_is_premium,
+        "split_threshold_mb": round(split_threshold_bytes / (1024 * 1024)),
+        "target_part_size_mb": round(target_part_bytes / (1024 * 1024)),
         "parallel_workers": PARALLEL_WORKERS,
         "chat_id": DEFAULT_CHAT_ID,
         "forum_chat_id": DEFAULT_FORUM_CHAT_ID,
@@ -2178,6 +2266,53 @@ async def on_startup(app):
     state.bot_username = getattr(me, 'username', '') or ''
     logger.info(f"Telegram Bot @{state.bot_username} Client und Queue-Lock erfolgreich gestartet!")
 
+    if USER_SESSION_STRING or USER_SESSION_FILE:
+        try:
+            session_obj = StringSession(USER_SESSION_STRING) if USER_SESSION_STRING else USER_SESSION_FILE
+            user_client = TelegramClient(session_obj, API_ID, API_HASH)
+            await user_client.connect()
+            if not await user_client.is_user_authorized():
+                logger.warning(
+                    "Telegram User-Session ist nicht autorisiert oder abgelaufen. "
+                    "Fallback auf Bot-Upload (1.8 GiB Limit)."
+                )
+                await user_client.disconnect()
+            else:
+                u_me = await user_client.get_me()
+                is_premium = bool(getattr(u_me, 'premium', False))
+                u_name = f"@{u_me.username}" if getattr(u_me, 'username', None) else f"ID {u_me.id}"
+                state.user_client = user_client
+                state.user_is_premium = is_premium
+                state.user_display_name = u_name
+                if is_premium:
+                    state.user_upload_enabled = True
+                    thr_gb = round(get_split_limits()[0] / (1024 * 1024 * 1024), 2)
+                    logger.info(
+                        f"Telegram User-Session {u_name} (Premium) aktiviert: "
+                        f"4-GB-Uploads aktiv (Split-Schwelle: {thr_gb} GiB)."
+                    )
+                    for check_cid in {c for c in (DEFAULT_CHAT_ID, RSS_ARCHIVE_CHAT_ID) if c}:
+                        try:
+                            ref = int(check_cid) if str(check_cid).lstrip('-').isdigit() else check_cid
+                            await user_client.get_input_entity(ref)
+                        except Exception as chat_err:
+                            logger.warning(
+                                f"User-Session {u_name} konnte Ziel-Chat {check_cid} beim Start nicht auflösen "
+                                f"(Mitgliedschaft/Admin-Rechte prüfen): {chat_err}"
+                            )
+                else:
+                    state.user_upload_enabled = False
+                    logger.warning(
+                        f"Telegram User-Session {u_name} hat KEIN Telegram Premium. "
+                        "Fallback auf Bot-Upload (1.8 GiB Limit)."
+                    )
+        except Exception as user_err:
+            state.user_upload_enabled = False
+            logger.error(
+                f"Fehler beim Starten der Telegram User-Session (Fallback auf Bot-Upload): {user_err}",
+                exc_info=True,
+            )
+
     if RSS_ENABLED:
         rss_archiver.start()
         logger.info(
@@ -2284,6 +2419,9 @@ async def on_startup(app):
 async def on_cleanup(app):
     state.shutting_down = True
     rss_archiver.stop()
+    if state.user_client:
+        await state.user_client.disconnect()
+        logger.info("Telegram User-Upload-Client getrennt.")
     if state.telegram_client:
         await state.telegram_client.disconnect()
         logger.info("Telegram Bot Client getrennt.")

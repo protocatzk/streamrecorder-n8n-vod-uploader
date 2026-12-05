@@ -343,3 +343,21 @@ landen.
   bei sehr langen VODs ueber `NOTUBE_REQUEST_TIMEOUT` erhoehen.
 - Nichts wird nach dem Erstlauf archiviert: Der Erstlauf ist absichtlich eine
   Baseline. Neues Video posten und `POST /rss/check` ausloesen.
+
+## 4-GB-Uploads per Telegram User-Session
+
+Telegram-Bots sind auf 2000 MiB pro Datei limitiert. Fuer Uploads bis **4000 MiB (~3,91 GiB)**
+kann zusaetzlich zum Bot eine **User-Session mit aktivem Telegram Premium** konfiguriert werden:
+
+1. Session-String einmalig interaktiv erzeugen:
+   ```bash
+   docker compose run --rm -it vod_uploader python create_user_session.py
+   ```
+2. Die ausgegebene Zeile `TELEGRAM_USER_SESSION_STRING=...` in `.env` eintragen.
+3. Sicherstellen, dass der User-Account in `TELEGRAM_CHAT_ID` (und ggf. `RSS_ARCHIVE_CHAT_ID`)
+   Mitglied bzw. Admin mit Schreibrechten ist. Der Bot bleibt weiterhin fuer Dashboard-Auth,
+   Alerts und das Weiterleiten in `TELEGRAM_FORUM_CHAT_ID` zustaendig.
+4. Container neu starten (`docker compose up -d --build`). Im `/health`-Endpunkt erscheint
+   anschliessend `"upload_mode": "user_premium"` mit einer Split-Schwelle von 3,7 GiB
+   (Zielgroesse 3,2 GiB). Ohne gueltige Premium-Session faellt der Uploader automatisch auf
+   den Bot-Modus (1,8 GiB) zurueck.

@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py fast_uploader.py topic_manager.py template_loader.py rss_archiver.py notube_downloader.py job_store.py ./
+COPY main.py fast_uploader.py topic_manager.py template_loader.py rss_archiver.py notube_downloader.py job_store.py create_user_session.py ./
 COPY templates ./templates
 COPY static ./static
 
