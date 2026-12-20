@@ -10,6 +10,7 @@ import time
 import secrets
 import json
 import html
+import hmac
 import collections
 from datetime import datetime
 import aiohttp
@@ -58,6 +59,7 @@ if not BOT_TOKEN:
 
 USER_SESSION_STRING = os.getenv('TELEGRAM_USER_SESSION_STRING', '').strip() or None
 USER_SESSION_FILE = os.getenv('TELEGRAM_USER_SESSION_FILE', '').strip() or None
+BOT_SESSION_FILE = os.getenv('BOT_SESSION_FILE', 'vod_bot_session').strip() or 'vod_bot_session'
 
 DEFAULT_CHAT_ID = os.getenv('TELEGRAM_CHAT_ID')
 if not DEFAULT_CHAT_ID:
@@ -79,6 +81,7 @@ UPLOAD_TARGET_PART_GB_RAW = os.getenv('UPLOAD_TARGET_PART_GB', '').strip()
 PARALLEL_WORKERS = int(os.getenv('PARALLEL_UPLOAD_WORKERS', '3'))
 FFMPEG_THREADS = int(os.getenv('FFMPEG_THREADS', '2'))
 ALLOWED_DASHBOARD_USERS = os.getenv('ALLOWED_DASHBOARD_USERS', '@Ripperchieff,@x42067')
+INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '').strip() or None
 ALERT_CHAT_ID = os.getenv('ALERT_CHAT_ID', '').strip() or None
 ALERT_COOLDOWN_SECONDS = max(60, int(os.getenv('ALERT_COOLDOWN_SECONDS', '21600')))
 DOWNLOAD_INACTIVITY_TIMEOUT = int(os.getenv('DOWNLOAD_INACTIVITY_TIMEOUT', '120'))
@@ -155,7 +158,7 @@ JOB_STORE = JobStore(
     failed_ttl_days=int(os.getenv('JOB_FAILED_TTL_DAYS', '30')),
 )
 
-logger.info(f"Konfiguration geladen (API_ID: {API_ID}, Default Chat: {DEFAULT_CHAT_ID}, Forum Chat: {DEFAULT_FORUM_CHAT_ID}, Drop Author: {FORWARD_DROP_AUTHOR}, Split-Schwelle: 1.8 GB, Zielgröße: 1.4 GB, Parallele Upload-Worker: {PARALLEL_WORKERS}, FFmpeg-Threads: {FFMPEG_THREADS}, Erlaubte Dashboard-User: {ALLOWED_DASHBOARD_USERS}, Inaktivitäts-Timeout: {DOWNLOAD_INACTIVITY_TIMEOUT}s)")
+logger.info(f"Konfiguration geladen (API_ID: {API_ID}, Default Chat: {DEFAULT_CHAT_ID}, Forum Chat: {DEFAULT_FORUM_CHAT_ID}, Drop Author: {FORWARD_DROP_AUTHOR}, Split-Schwelle: 1.8 GB, Zielgröße: 1.4 GB, Parallele Upload-Worker: {PARALLEL_WORKERS}, FFmpeg-Threads: {FFMPEG_THREADS}, Erlaubte Dashboard-User: {ALLOWED_DASHBOARD_USERS}, Interne API-Auth: {'aktiv' if INTERNAL_API_TOKEN else 'deaktiviert (INTERNAL_API_TOKEN leer)'}, Inaktivitäts-Timeout: {DOWNLOAD_INACTIVITY_TIMEOUT}s)")
 
 PLATFORM_ICONS = {
     'tiktok': '📱 TikTok',
@@ -229,10 +232,6 @@ state = BotState()
 
 CANCEL_FORCE_AFTER = float(os.getenv('JOB_CANCEL_FORCE_AFTER_SECONDS', '30'))
 CANCELLED_MARKER_TTL = 3600.0
-
-
-def is_cancel_requested(key: str) -> bool:
-    return key in state.job_cancel_requested
 
 
 def is_cancel_requested(key: str) -> bool:
@@ -1352,6 +1351,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     logger.info(f"[{job_id}] Video-Nachricht(en) erfolgreich in Forum {forum_chat_id} (Topic '{topic_title}' [ID {target_topic_id}]) weitergeleitet.")
                 except Exception as fwd_err:
                     logger.error(f"[{job_id}] Fehler beim Weiterleiten in Forum-Topic: {fwd_err}", exc_info=True)
+                    raise
             elif forum_message_ids:
                 logger.info(f"[{job_id}] Weiterleitung wurde bereits erledigt, ueberspringe.")
                 if 'topic_title' not in locals():
@@ -1499,7 +1499,35 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             logger.warning(f"[{job_id}] Konnte Job-Verzeichnis {job_dir} nicht löschen: {e}")
 
 
+def is_internal_authorized(request) -> bool:
+    """Prüft Bearer- oder X-API-Token, sofern INTERNAL_API_TOKEN gesetzt ist."""
+    if not INTERNAL_API_TOKEN:
+        return True
+    auth_header = request.headers.get("Authorization", "")
+    token = ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = request.headers.get("X-API-Token", "").strip()
+    if not token:
+        return False
+    return hmac.compare_digest(token, INTERNAL_API_TOKEN)
+
+
+def check_rss_auth(request):
+    """Dashboard-Prefix verlangt Session-Auth, interne /rss/*-Routen API-Token."""
+    if request.path.startswith("/voduploader/"):
+        if not get_authed_session(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        return None
+    if not is_internal_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    return None
+
+
 async def handle_upload(request):
+    if not is_internal_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
     try:
         data = await request.json()
     except Exception:
@@ -1589,6 +1617,8 @@ rss_archiver = RssArchiver(
 
 
 async def handle_cookie_alert(request):
+    if not is_internal_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
     try:
         data = await request.json()
     except Exception:
@@ -1621,6 +1651,8 @@ def _read_netscape_cookie_header(file_path: str) -> str:
 
 
 async def handle_streamrecorder_cookie(request):
+    if not is_internal_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
     account = (request.query.get("account") or "").strip().lower()
     if account not in STREAMRECORDER_COOKIE_FILES:
         return web.json_response(
@@ -1653,10 +1685,16 @@ async def handle_streamrecorder_cookie(request):
 
 
 async def handle_rss_status(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
     return web.json_response(rss_archiver.status())
 
 
 async def handle_rss_check(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
     if not RSS_ENABLED:
         return web.json_response({"status": "disabled"}, status=503)
     started = rss_archiver.trigger()
@@ -1667,6 +1705,9 @@ async def handle_rss_check(request):
 
 
 async def handle_rss_backfill(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
     if not RSS_ENABLED:
         return web.json_response({"status": "disabled"}, status=503)
     try:
@@ -2260,7 +2301,10 @@ async def resume_pending_jobs():
 
 
 async def on_startup(app):
-    state.telegram_client = TelegramClient('vod_bot_session', API_ID, API_HASH)
+    session_dir = os.path.dirname(BOT_SESSION_FILE)
+    if session_dir:
+        os.makedirs(session_dir, exist_ok=True)
+    state.telegram_client = TelegramClient(BOT_SESSION_FILE, API_ID, API_HASH)
     await state.telegram_client.start(bot_token=BOT_TOKEN)
     me = await state.telegram_client.get_me()
     state.bot_username = getattr(me, 'username', '') or ''

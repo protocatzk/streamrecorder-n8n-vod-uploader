@@ -12,6 +12,8 @@ services:
       - TELEGRAM_API_ID
       - TELEGRAM_API_HASH
       - TELEGRAM_BOT_TOKEN
+      - BOT_SESSION_FILE=${BOT_SESSION_FILE:-/app/session_data/vod_bot_session}
+      - TOPICS_CACHE_FILE=${TOPICS_CACHE_FILE:-/app/topics_data/topics_cache.json}
       - TELEGRAM_USER_SESSION_STRING
       - TELEGRAM_USER_SESSION_FILE
       - UPLOAD_SPLIT_THRESHOLD_GB
@@ -21,6 +23,7 @@ services:
       - FORWARD_DROP_AUTHOR
       - PARALLEL_UPLOAD_WORKERS
       - ALLOWED_DASHBOARD_USERS
+      - INTERNAL_API_TOKEN
       - DOWNLOAD_INACTIVITY_TIMEOUT
       - FFMPEG_THREADS
       - RSS_ENABLED
@@ -70,8 +73,8 @@ services:
           cpus: '3.0'
           memory: 4G
     volumes:
-      - ./topics_cache.json:/app/topics_cache.json
-      - ./vod_bot_session.session:/app/vod_bot_session.session
+      - ./topics_data:/app/topics_data
+      - ./session_data:/app/session_data
       - ./rss_data:/app/rss_data
       - ./state_data:/app/state
       # Cookie-Verzeichnis (notube_cookies.txt). Der Bot liest die Datei bei

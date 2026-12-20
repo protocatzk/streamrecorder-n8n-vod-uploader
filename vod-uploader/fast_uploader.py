@@ -119,10 +119,16 @@ class ParallelTransferrer:
         pending = [sender.previous for sender in senders if sender.previous is not None]
         for sender in senders:
             sender.previous = None
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        if senders:
-            await asyncio.gather(*[sender.disconnect() for sender in senders], return_exceptions=True)
+        results = []
+        try:
+            if pending:
+                results = await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            if senders:
+                await asyncio.gather(*[sender.disconnect() for sender in senders], return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def cleanup(self) -> None:
         """Bricht offene Chunk-Tasks ab und schliesst alle Sender (auch bei Abbruch)."""

@@ -73,6 +73,9 @@ class TopicManager:
 
     def _save_cache(self):
         try:
+            cache_dir = os.path.dirname(self.cache_file)
+            if cache_dir:
+                os.makedirs(cache_dir, exist_ok=True)
             temp_file = f"{self.cache_file}.tmp"
             with open(temp_file, "w", encoding="utf-8") as f:
                 json.dump(self.cache, f, indent=2, ensure_ascii=False)
