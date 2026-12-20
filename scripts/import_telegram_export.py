@@ -295,6 +295,12 @@ def parse_export_video(msg: dict[str, Any]) -> dict[str, Any] | None:
             recorded_at = parsed_dt
         rest = (lm.group(6) or "").replace("_", " ").strip()
         title = rest or f"{streamer} {lm.group(3)}"
+        # Auch bei Dateinamen-Match pruefen, ob die Caption auf "Teil X" endet
+        tm = _PART_TRAIL_RE.search(first_line)
+        if tm:
+            part_index = max(1, int(tm.group(1)))
+            part_total = max(part_index, int(tm.group(2))) if tm.group(2) else part_index
+            is_multipart = True
     else:
         sm = _LEGACY_SHORT_RE.match(first_line)
         if sm:
