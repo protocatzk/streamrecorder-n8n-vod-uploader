@@ -132,6 +132,42 @@ class ArchiveMaintenanceTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_manual_upload_entry_builder_and_skip_markers(self) -> None:
+        self.assertTrue(am.should_skip_manual_message("Neues Stream-Recording\nStreamer: @foo"))
+        self.assertTrue(am.should_skip_manual_message("Neues RSS-Video\nKanal: Bar"))
+        self.assertTrue(am.should_skip_manual_message("VOD-Übersicht"))
+        self.assertFalse(am.should_skip_manual_message("Twitch Just Chatting Highlight"))
+
+        with tempfile.TemporaryDirectory(prefix="vod_arc_manual_") as tmpdir:
+            db = StateDB(str(Path(tmpdir) / "state.db"))
+            try:
+                db.save_topics({"-10099": {"@Alice": 10}})
+                db.set_topic_title("-10099", 10, "Alice Live")
+                entry = am.build_manual_vod_entry(
+                    db,
+                    forum_chat_id="-10099",
+                    topic_id=10,
+                    message_id=999,
+                    caption="Mein manueller Twitch Upload\nNoch ne Zeile",
+                    file_name="clip.mp4",
+                    duration_sec=3665,
+                    size_bytes=524288000,
+                    msg_date_iso="2026-12-20T19:00:00+00:00",
+                )
+                self.assertEqual(entry["source"], "manual")
+                self.assertEqual(entry["topic_id"], 10)
+                self.assertEqual(entry["topic_name"], "Alice Live")
+                self.assertEqual(entry["streamer"], "Alice Live")
+                self.assertEqual(entry["platform"], "twitch")
+                self.assertEqual(entry["title"], "Mein manueller Twitch Upload")
+                self.assertEqual(entry["duration"], "1:01:05")
+                self.assertEqual(entry["size_mb"], 500.0)
+                self.assertFalse(am.has_vod_index_entry(db, 10, 999))
+                db.append_vod_index(entry)
+                self.assertTrue(am.has_vod_index_entry(db, 10, 999))
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

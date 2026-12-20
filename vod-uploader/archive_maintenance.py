@@ -669,3 +669,134 @@ def get_last_scan_meta(db) -> Optional[dict[str, Any]]:
         return json.loads(raw)
     except json.JSONDecodeError:
         return None
+
+
+_AUTO_SKIP_MARKERS = (
+    "Neues Stream-Recording",
+    "Neues RSS-Video",
+    "VOD-Übersicht",
+    "Tages-Digest",
+    "Wochen-Digest",
+)
+
+_MANUAL_PLATFORM_KEYWORDS = (
+    ("tiktok", "tiktok"),
+    ("twitch", "twitch"),
+    ("kick", "kick"),
+    ("youtube", "youtube"),
+    ("youtu.be", "youtube"),
+    ("twitter", "x"),
+    ("instagram", "instagram"),
+    ("facebook", "facebook"),
+    ("vimeo", "vimeo"),
+    ("reddit", "reddit"),
+    ("streamable", "streamable"),
+    ("odysee", "odysee"),
+    ("rumble", "rumble"),
+    ("dailymotion", "dailymotion"),
+)
+
+_LEGACY_FILE_RE = re.compile(
+    r"^(tiktok|twitch|kick)_(@?[A-Za-z0-9._-]+?)_(\d{4}-\d{2}-\d{2})[ _](\d{2}-\d{2}-\d{2})"
+    r"(?:_(\d{3,4}p))?(?:_(.+))?$",
+    re.IGNORECASE,
+)
+
+
+def _fmt_duration(seconds: Any) -> str:
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+    h, rest = divmod(total, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def should_skip_manual_message(caption: str) -> bool:
+    text = str(caption or "").strip()
+    if not text:
+        return False
+    return any(marker in text for marker in _AUTO_SKIP_MARKERS)
+
+
+def has_vod_index_entry(db, topic_id: int, message_id: int) -> bool:
+    with db._lock:
+        row = db._conn.execute(
+            "SELECT 1 FROM vod_index WHERE topic_id = ? AND message_id = ?",
+            (int(topic_id), int(message_id)),
+        ).fetchone()
+    return row is not None
+
+
+def build_manual_vod_entry(
+    db,
+    *,
+    forum_chat_id: str,
+    topic_id: int,
+    message_id: int,
+    caption: str = "",
+    file_name: str = "",
+    duration_sec: float = 0.0,
+    size_bytes: int = 0,
+    msg_date_iso: str = "",
+) -> dict[str, Any]:
+    """Erstellt einen vod_index-Eintrag fuer manuell in Telegram gepostete Videos."""
+    cid = str(forum_chat_id or "").strip()
+    tid = int(topic_id)
+    mid = int(message_id)
+    text = str(caption or "").strip()
+    first_line = text.splitlines()[0].strip() if text else ""
+    base_name = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", str(file_name or "").strip())
+
+    topic_name = ""
+    if tid > 0 and db is not None:
+        tid_to_name, _ = build_topic_display_lookup(db, cid)
+        topic_name = tid_to_name.get(tid, "")
+
+    streamer = topic_name
+    platform = ""
+    recorded_at = str(msg_date_iso or "").strip() or _utcnow()
+    title = first_line or base_name.replace("_", " ").strip() or "VOD"
+
+    lm = _LEGACY_FILE_RE.match(first_line) or _LEGACY_FILE_RE.match(base_name)
+    if lm:
+        platform = lm.group(1).lower()
+        if not streamer:
+            streamer = lm.group(2).strip()
+        try:
+            dt = datetime.strptime(f"{lm.group(3)} {lm.group(4)}", "%Y-%m-%d %H-%M-%S").replace(tzinfo=timezone.utc)
+            recorded_at = dt.isoformat(timespec="seconds")
+        except ValueError:
+            pass
+        rest = (lm.group(6) or "").replace("_", " ").strip()
+        title = rest or f"{streamer or lm.group(2).strip()} {lm.group(3)}"
+    else:
+        haystack = f"{first_line} {base_name}".lower()
+        for needle, canonical in _MANUAL_PLATFORM_KEYWORDS:
+            if needle in haystack:
+                platform = canonical
+                break
+
+    size_mb = round(float(size_bytes) / (1024.0 * 1024.0), 1) if size_bytes and size_bytes > 0 else None
+    finished_at = str(msg_date_iso or "").strip() or recorded_at
+
+    return {
+        "key": f"manual:{cid}:{tid}:{mid}",
+        "job_id": f"manual-{mid}",
+        "forum_chat_id": cid,
+        "topic_id": tid,
+        "message_id": mid,
+        "message_ids": [mid],
+        "streamer": streamer or topic_name,
+        "topic_name": topic_name,
+        "title": title[:240] or "VOD",
+        "platform": platform,
+        "duration": _fmt_duration(duration_sec),
+        "size_mb": size_mb,
+        "recorded_at": recorded_at,
+        "finished_at": finished_at,
+        "source": "manual",
+    }

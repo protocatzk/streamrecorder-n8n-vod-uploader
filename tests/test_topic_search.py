@@ -381,7 +381,7 @@ class TopicSearchTests(unittest.TestCase):
             sr_res = mod.INDEX.search_vods("", source="streamrecorder")
             self.assertEqual(sr_res["results"][0]["topic_display_name"], "Alice Live-Archiv")
             # Quellen-Facetten bleiben auch bei aktivem source-Filter vollstaendig
-            self.assertEqual(sr_res["facets"]["sources"], {"streamrecorder": 1, "rss": 1, "legacy": 1})
+            self.assertEqual(sr_res["facets"]["sources"], {"streamrecorder": 1, "rss": 1, "legacy": 1, "manual": 0})
             self.assertEqual(sr_res["archive"]["unmapped_count"], 2)
 
             # Erweiterte Suchoperatoren

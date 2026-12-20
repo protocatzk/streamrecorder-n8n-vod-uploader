@@ -99,6 +99,8 @@ _SOURCE_ALIASES = {
     "streamrecorder": "streamrecorder",
     "rss": "rss",
     "legacy": "legacy",
+    "manual": "manual",
+    "manuell": "manual",
 }
 
 
@@ -822,7 +824,7 @@ class SearchIndex:
         date_mode: str = "recorded",
     ) -> dict[str, Any]:
         plat_counts: dict[str, int] = {}
-        src_counts: dict[str, int] = {"streamrecorder": 0, "rss": 0, "legacy": 0}
+        src_counts: dict[str, int] = {"streamrecorder": 0, "rss": 0, "legacy": 0, "manual": 0}
         month_counts: dict[str, int] = {}
         streamer_map: dict[str, dict[str, Any]] = {}
 
@@ -1284,6 +1286,7 @@ class SearchIndex:
             "streamrecorder": {"id": "streamrecorder", "count": 0, "size_mb": 0.0},
             "rss": {"id": "rss", "count": 0, "size_mb": 0.0},
             "legacy": {"id": "legacy", "count": 0, "size_mb": 0.0},
+            "manual": {"id": "manual", "count": 0, "size_mb": 0.0},
             "other": {"id": "other", "count": 0, "size_mb": 0.0},
         }
         month_stats: dict[str, dict[str, Any]] = {}

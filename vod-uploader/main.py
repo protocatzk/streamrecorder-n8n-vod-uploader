@@ -119,6 +119,7 @@ FFMPEG_THREADS = int(os.getenv('FFMPEG_THREADS', '2'))
 ALLOWED_DASHBOARD_USERS = os.getenv('ALLOWED_DASHBOARD_USERS', '@Ripperchieff,@x42067')
 DASHBOARD_PUBLIC_URL = os.getenv('DASHBOARD_PUBLIC_URL', 'https://02njtne.cserverhost.cloud/voduploader').strip().rstrip('/')
 TELEGRAM_CHANNEL_USERNAME = os.getenv('TELEGRAM_CHANNEL_USERNAME', 'RippersArchiv').strip().lstrip('@')
+AUTO_INDEX_MANUAL_UPLOADS = os.getenv('AUTO_INDEX_MANUAL_UPLOADS', 'true').strip().lower() in ('1', 'true', 'yes', 'on')
 MAX_DASHBOARD_SESSION_TTL_SECONDS = 86400  # Harte Obergrenze: 24 Stunden
 DASHBOARD_SESSION_TTL_SECONDS = min(
     MAX_DASHBOARD_SESSION_TTL_SECONDS,
@@ -3462,6 +3463,86 @@ async def on_startup(app):
             state.pending_auth[token]["status"] = "denied"
             await event.edit("❌ **Anmeldung wurde abgelehnt.**")
             await event.answer("Abgelehnt")
+
+    # Manuell in Forum-Topics gepostete Videos automatisch in vod_index erfassen
+    if AUTO_INDEX_MANUAL_UPLOADS and STATE_DB is not None:
+        watched_chats: list[int] = []
+        for raw_cid in (DEFAULT_FORUM_CHAT_ID, RSS_ARCHIVE_FORUM_CHAT_ID):
+            s_cid = str(raw_cid or "").strip()
+            if s_cid and s_cid.lstrip("-").isdigit():
+                val = int(s_cid)
+                if val not in watched_chats:
+                    watched_chats.append(val)
+        if watched_chats:
+            @state.telegram_client.on(events.NewMessage(chats=watched_chats))
+            async def handle_manual_forum_video(event):
+                try:
+                    msg = event.message
+                    if not msg or getattr(msg, "gif", False) or getattr(msg, "sticker", False):
+                        return
+                    if getattr(msg, "voice", False) or getattr(msg, "audio", False):
+                        return
+                    is_video = bool(getattr(msg, "video", None))
+                    doc = getattr(msg, "document", None)
+                    if not is_video and doc is not None:
+                        mime = str(getattr(doc, "mime_type", "") or "").lower()
+                        is_video = mime.startswith("video/")
+                    if not is_video:
+                        return
+                    caption = str(getattr(msg, "message", "") or getattr(msg, "text", "") or "").strip()
+                    if archive_maint.should_skip_manual_message(caption):
+                        return
+                    reply_to = getattr(msg, "reply_to", None)
+                    topic_id = 0
+                    if reply_to is not None:
+                        topic_id = int(
+                            getattr(reply_to, "reply_to_top_id", None)
+                            or (getattr(reply_to, "reply_to_msg_id", None) if getattr(reply_to, "forum_topic", False) else 0)
+                            or 0
+                        )
+                    mid = int(getattr(msg, "id", 0) or 0)
+                    if mid <= 0:
+                        return
+                    if await asyncio.to_thread(archive_maint.has_vod_index_entry, STATE_DB, topic_id, mid):
+                        return
+                    file_obj = getattr(msg, "file", None)
+                    file_name = str(getattr(file_obj, "name", "") or "")
+                    size_bytes = int(getattr(file_obj, "size", 0) or 0)
+                    dur_sec = float(getattr(file_obj, "duration", 0) or 0)
+                    if dur_sec <= 0 and doc is not None:
+                        for attr in getattr(doc, "attributes", []) or []:
+                            d_val = getattr(attr, "duration", None)
+                            if d_val:
+                                dur_sec = float(d_val)
+                                break
+                    msg_dt = getattr(msg, "date", None)
+                    msg_iso = (
+                        msg_dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+                        if msg_dt is not None
+                        else ""
+                    )
+                    entry = await asyncio.to_thread(
+                        archive_maint.build_manual_vod_entry,
+                        STATE_DB,
+                        forum_chat_id=str(event.chat_id),
+                        topic_id=topic_id,
+                        message_id=mid,
+                        caption=caption,
+                        file_name=file_name,
+                        duration_sec=dur_sec,
+                        size_bytes=size_bytes,
+                        msg_date_iso=msg_iso,
+                    )
+                    await JOB_STORE.aappend_vod_index(entry)
+                    logger.info(
+                        "Manueller Upload indexiert: Topic %d, Msg %d ('%s').",
+                        topic_id,
+                        mid,
+                        entry.get("title"),
+                    )
+                except Exception as exc:
+                    logger.warning("Konnte manuellen Forum-Upload nicht indexieren: %s", exc)
+            logger.info("Auto-Indexierung für manuelle Forum-Uploads aktiv (%s).", watched_chats)
 
 async def on_cleanup(app):
     state.shutting_down = True

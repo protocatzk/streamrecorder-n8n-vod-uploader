@@ -577,6 +577,7 @@
     .tag-src-sr { color: var(--cyan); }
     .tag-src-rss { color: var(--emerald); }
     .tag-src-legacy { color: var(--amber); }
+    .tag-src-manual { color: #c084fc; }
 
     .vod-title {
       font-size: 13.5px;
@@ -930,6 +931,7 @@
             <button type="button" class="f-chip" data-source="streamrecorder">SR<span class="cnt" data-src-cnt="streamrecorder"></span></button>
             <button type="button" class="f-chip" data-source="rss">RSS<span class="cnt" data-src-cnt="rss"></span></button>
             <button type="button" class="f-chip" data-source="legacy">Legacy<span class="cnt" data-src-cnt="legacy"></span></button>
+            <button type="button" class="f-chip" data-source="manual">Manuell<span class="cnt" data-src-cnt="manual"></span></button>
           </div>
         </div>
 
@@ -1118,6 +1120,7 @@
       if (src === 'streamrecorder') return '<span class="tag tag-src-sr">SR</span>';
       if (src === 'rss') return '<span class="tag tag-src-rss">RSS</span>';
       if (src === 'legacy') return '<span class="tag tag-src-legacy">Legacy</span>';
+      if (src === 'manual') return '<span class="tag tag-src-manual">Manuell</span>';
       return '';
     }
 
@@ -1499,8 +1502,8 @@
             <div class="bar-list">
               ${(data.sources || []).map(s => `
                 <div class="bar-row">
-                  <span style="font-weight:600;">${esc(s.id === 'streamrecorder' ? 'SR' : s.id.toUpperCase())}</span>
-                  <div class="bar-track"><div class="bar-fill" style="width:${Math.max(s.count ? 2 : 0, Math.round((s.count / maxS) * 100))}%;background:${s.id === 'streamrecorder' ? 'var(--cyan)' : s.id === 'rss' ? 'var(--emerald)' : s.id === 'legacy' ? 'var(--amber)' : 'var(--muted)'};"></div></div>
+                  <span style="font-weight:600;">${esc(s.id === 'streamrecorder' ? 'SR' : s.id === 'manual' ? 'MANUELL' : s.id.toUpperCase())}</span>
+                  <div class="bar-track"><div class="bar-fill" style="width:${Math.max(s.count ? 2 : 0, Math.round((s.count / maxS) * 100))}%;background:${s.id === 'streamrecorder' ? 'var(--cyan)' : s.id === 'rss' ? 'var(--emerald)' : s.id === 'legacy' ? 'var(--amber)' : s.id === 'manual' ? 'var(--violet)' : 'var(--muted)'};"></div></div>
                   <span class="bar-meta">${fmtNum(s.count)} · ${fmtSizeGb(s.size_gb)}</span>
                 </div>`).join('')}
             </div>

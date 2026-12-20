@@ -31,6 +31,7 @@
     if (src === 'streamrecorder') return '<span class="pill-tag pill-sr">SR</span>';
     if (src === 'rss') return '<span class="pill-tag pill-rss">RSS</span>';
     if (src === 'legacy') return '<span class="pill-tag pill-legacy">Legacy</span>';
+    if (src === 'manual') return '<span class="pill-tag">Manuell</span>';
     return '<span class="pill-tag">–</span>';
   }
 
