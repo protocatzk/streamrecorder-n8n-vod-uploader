@@ -96,6 +96,50 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("recent-cancel", restarted.cancelled_jobs)
         self.assertNotIn("expired-cancel", restarted.cancelled_jobs)
 
+    async def test_session_max_lifetime_24h_enforced(self) -> None:
+        self.assertEqual(self.main.MAX_DASHBOARD_SESSION_TTL_SECONDS, 86400)
+        self.assertLessEqual(self.main.DASHBOARD_SESSION_TTL_SECONDS, 86400)
+
+        # Neuer Login via handle_auth_check setzt max. 24h TTL + Cookie max_age
+        self.main.state.pending_auth["tok-1"] = {
+            "status": "approved",
+            "created_at": time.time(),
+            "user": "@tester",
+        }
+        resp = await self.main.handle_auth_check(FakeRequest(path="/voduploader/api/auth/check", query={"token": "tok-1"}))
+        self.assertEqual(resp.body["status"], "approved")
+        sid, cookie_opts = resp.cookies["vod_session"]
+        self.assertEqual(cookie_opts["max_age"], 86400)
+        sess = self.main.state.active_sessions[sid]
+        self.assertLessEqual(sess["expires_at"] - sess["created_at"], 86400)
+
+        # Session älter als 24h wird abgewiesen/entfernt, auch wenn expires_at weit in der Zukunft liegt
+        now = time.time()
+        self.main.state.active_sessions["too-old"] = {
+            "user": "@old",
+            "created_at": now - 86405,
+            "expires_at": now + 86400 * 30,
+        }
+        self.main.state.active_sessions["legacy-30d"] = {
+            "user": "@legacy",
+            "expires_at": now + 86400 * 30,
+        }
+        self.main.state._prune_sessions()
+        self.assertNotIn("too-old", self.main.state.active_sessions)
+        self.assertIn("legacy-30d", self.main.state.active_sessions)
+        self.assertLessEqual(self.main.state.active_sessions["legacy-30d"]["expires_at"], now + 86400.5)
+
+        # Auch get_authed_session erzwingt die 24h-Grenze direkt beim Request
+        self.main.state.active_sessions["runtime-old"] = {
+            "user": "@old",
+            "created_at": now - 86401,
+            "expires_at": now + 3600,
+        }
+        self.assertIsNone(
+            self.main.get_authed_session(FakeRequest(cookies={"vod_session": "runtime-old"}))
+        )
+        self.assertNotIn("runtime-old", self.main.state.active_sessions)
+
     async def test_process_job_forward_failure_marks_failed_and_resume_finishes(self) -> None:
         payload = {
             "source": "streamrecorder",

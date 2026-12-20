@@ -84,6 +84,11 @@ FFMPEG_THREADS = int(os.getenv('FFMPEG_THREADS', '2'))
 ALLOWED_DASHBOARD_USERS = os.getenv('ALLOWED_DASHBOARD_USERS', '@Ripperchieff,@x42067')
 DASHBOARD_PUBLIC_URL = os.getenv('DASHBOARD_PUBLIC_URL', 'https://02njtne.cserverhost.cloud/voduploader').strip().rstrip('/')
 TELEGRAM_CHANNEL_USERNAME = os.getenv('TELEGRAM_CHANNEL_USERNAME', 'RippersArchiv').strip().lstrip('@')
+MAX_DASHBOARD_SESSION_TTL_SECONDS = 86400  # Harte Obergrenze: 24 Stunden
+DASHBOARD_SESSION_TTL_SECONDS = min(
+    MAX_DASHBOARD_SESSION_TTL_SECONDS,
+    max(60, int(os.getenv('DASHBOARD_SESSION_TTL_SECONDS', str(MAX_DASHBOARD_SESSION_TTL_SECONDS)))),
+)
 INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '').strip() or None
 ALERT_CHAT_ID = os.getenv('ALERT_CHAT_ID', '').strip() or None
 ALERT_COOLDOWN_SECONDS = max(60, int(os.getenv('ALERT_COOLDOWN_SECONDS', '21600')))
@@ -267,16 +272,42 @@ class BotState:
 
     def _prune_sessions(self) -> bool:
         now = time.time()
-        removed = False
+        changed = False
+        max_expires = now + DASHBOARD_SESSION_TTL_SECONDS
         for sid, info in list(self.active_sessions.items()):
+            if not isinstance(info, dict):
+                self.active_sessions.pop(sid, None)
+                changed = True
+                continue
             try:
-                expires_at = float((info or {}).get("expires_at", 0))
+                expires_at = float(info.get("expires_at", 0))
             except (TypeError, ValueError):
                 expires_at = 0.0
+            created_raw = info.get("created_at")
+            if created_raw is not None:
+                try:
+                    created_at = float(created_raw)
+                except (TypeError, ValueError):
+                    created_at = 0.0
+                if created_at <= 0 or (now - created_at) >= DASHBOARD_SESSION_TTL_SECONDS:
+                    self.active_sessions.pop(sid, None)
+                    changed = True
+                    continue
+                hard_cap = created_at + DASHBOARD_SESSION_TTL_SECONDS
+                if expires_at > hard_cap:
+                    info["expires_at"] = hard_cap
+                    expires_at = hard_cap
+                    changed = True
+            elif expires_at > max_expires:
+                # Alt-Sessions ohne created_at auf max. 24h ab jetzt deckeln
+                info["created_at"] = now
+                info["expires_at"] = max_expires
+                expires_at = max_expires
+                changed = True
             if expires_at <= now:
                 self.active_sessions.pop(sid, None)
-                removed = True
-        return removed
+                changed = True
+        return changed
 
     def _prune_cancelled_jobs(self) -> bool:
         now = time.time()
@@ -1982,7 +2013,19 @@ def get_authed_session(request):
     session = state.active_sessions.get(session_id)
     if not session:
         return None
-    if time.time() > session.get("expires_at", 0):
+    now = time.time()
+    try:
+        expires_at = float(session.get("expires_at", 0))
+    except (TypeError, ValueError):
+        expires_at = 0.0
+    created_raw = session.get("created_at")
+    expired = now >= expires_at
+    if not expired and created_raw is not None:
+        try:
+            expired = (now - float(created_raw)) >= DASHBOARD_SESSION_TTL_SECONDS
+        except (TypeError, ValueError):
+            expired = True
+    if expired:
         state.active_sessions.pop(session_id, None)
         state.save_sessions()
         return None
@@ -2320,14 +2363,16 @@ async def handle_auth_check(request):
     if status == "approved":
         session_id = secrets.token_urlsafe(32)
         user_name = info.get("user", "Admin")
+        now = time.time()
         state.active_sessions[session_id] = {
             "user": user_name,
-            "expires_at": time.time() + (86400 * 30)  # 30 Tage gültig
+            "created_at": now,
+            "expires_at": now + DASHBOARD_SESSION_TTL_SECONDS,
         }
         del state.pending_auth[token]
         await state.asave_sessions()
         resp = web.json_response({"status": "approved", "user": user_name})
-        resp.set_cookie("vod_session", session_id, max_age=86400 * 30, path="/", secure=True, httponly=True, samesite="Lax")
+        resp.set_cookie("vod_session", session_id, max_age=DASHBOARD_SESSION_TTL_SECONDS, path="/", secure=True, httponly=True, samesite="Lax")
         return resp
 
     return web.json_response({"status": status})
