@@ -96,6 +96,7 @@ class StateDB:
                 recorded_at TEXT NOT NULL DEFAULT '',
                 finished_at TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT '',
+                direct_url TEXT NOT NULL DEFAULT '',
                 UNIQUE(topic_id, message_id)
             );
 
@@ -173,6 +174,10 @@ class StateDB:
         if "source" not in cols:
             self._conn.execute(
                 "ALTER TABLE vod_index ADD COLUMN source TEXT NOT NULL DEFAULT ''"
+            )
+        if "direct_url" not in cols:
+            self._conn.execute(
+                "ALTER TABLE vod_index ADD COLUMN direct_url TEXT NOT NULL DEFAULT ''"
             )
 
         # FTS5-Volltextindex fuer topic-search (#13) – optional, falls SQLite FTS5 unterstuetzt
@@ -451,8 +456,9 @@ class StateDB:
                 INSERT INTO vod_index (
                     key, job_id, forum_chat_id, topic_id, message_id,
                     message_ids_json, streamer, topic_name, title,
-                    platform, duration, size_mb, recorded_at, finished_at, source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    platform, duration, size_mb, recorded_at, finished_at,
+                    source, direct_url
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(topic_id, message_id) DO UPDATE SET
                     key=excluded.key,
                     job_id=excluded.job_id,
@@ -466,7 +472,8 @@ class StateDB:
                     size_mb=excluded.size_mb,
                     recorded_at=excluded.recorded_at,
                     finished_at=excluded.finished_at,
-                    source=excluded.source
+                    source=excluded.source,
+                    direct_url=excluded.direct_url
                 """,
                 (
                     entry.get("key"),
@@ -484,6 +491,7 @@ class StateDB:
                     str(entry.get("recorded_at") or ""),
                     str(entry.get("finished_at") or _utcnow()),
                     str(entry.get("source") or "").strip().lower(),
+                    str(entry.get("direct_url") or "").strip(),
                 ),
             )
             self._conn.commit()
@@ -773,6 +781,7 @@ class StateDB:
                 "recorded_at": row["recorded_at"] or "",
                 "finished_at": row["finished_at"] or "",
                 "source": (row["source"] if "source" in row.keys() else "") or "",
+                "direct_url": (row["direct_url"] if "direct_url" in row.keys() else "") or "",
             })
         return entries, total
 
@@ -810,6 +819,7 @@ class StateDB:
                 "recorded_at": row["recorded_at"] or "",
                 "finished_at": row["finished_at"] or "",
                 "source": (row["source"] if "source" in row.keys() else "") or "",
+                "direct_url": (row["direct_url"] if "direct_url" in row.keys() else "") or "",
             })
         return entries
 

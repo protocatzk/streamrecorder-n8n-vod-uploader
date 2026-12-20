@@ -248,11 +248,15 @@ class SearchIndex:
 
             # 2. VODs (vod_index + laufende/noch nicht abgeschlossene jobs)
             by_topic: dict[int, dict[int, dict[str, Any]]] = {}
+            unmapped_vods: dict[int, dict[str, Any]] = {}
 
             def add_entry(topic_id: int, message_id: int, item: dict[str, Any]) -> None:
-                if topic_id <= 0 or message_id <= 0:
+                if message_id <= 0:
                     return
-                by_topic.setdefault(topic_id, {})[message_id] = item
+                if topic_id > 0:
+                    by_topic.setdefault(topic_id, {})[message_id] = item
+                else:
+                    unmapped_vods[message_id] = item
 
             for row in conn.execute("SELECT * FROM vod_index").fetchall():
                 tid = int(row["topic_id"])
@@ -262,15 +266,17 @@ class SearchIndex:
                 except json.JSONDecodeError:
                     mids = []
                 topic_meta = topics.get(tid) or {}
+                direct_url = (row["direct_url"] if "direct_url" in row.keys() else "") or ""
+                vod_url = direct_url or build_vod_url(tid, mid)
                 add_entry(
                     tid,
                     mid,
                     {
                         "topic_id": tid,
-                        "topic_name": row["topic_name"] or topic_meta.get("display_name") or "",
-                        "topic_url": build_topic_url(tid),
+                        "topic_name": row["topic_name"] or topic_meta.get("display_name") or (row["streamer"] or ""),
+                        "topic_url": build_topic_url(tid) if tid > 0 else vod_url,
                         "message_id": mid,
-                        "url": build_vod_url(tid, mid),
+                        "url": vod_url,
                         "title": row["title"] or "VOD",
                         "streamer": row["streamer"] or topic_meta.get("display_name") or "",
                         "platform": row["platform"] or "",
@@ -337,6 +343,13 @@ class SearchIndex:
                     if plat:
                         platforms_set.add(plat)
                 total += len(items)
+
+            all_vods.extend(unmapped_vods.values())
+            for it in unmapped_vods.values():
+                plat = str(it.get("platform") or "").strip().lower()
+                if plat:
+                    platforms_set.add(plat)
+            total += len(unmapped_vods)
 
             all_vods.sort(
                 key=lambda x: (x.get("finished_at") or "", x.get("recorded_at") or "", x.get("message_id") or 0),
@@ -557,12 +570,14 @@ class SearchIndex:
                 except json.JSONDecodeError:
                     mids = []
                 topic_meta = self._topics.get(tid) or {}
+                direct_url = (row["direct_url"] if "direct_url" in row.keys() else "") or ""
+                vod_url = direct_url or build_vod_url(tid, mid)
                 item = {
                     "topic_id": tid,
-                    "topic_name": row["topic_name"] or topic_meta.get("display_name") or "",
-                    "topic_url": build_topic_url(tid),
+                    "topic_name": row["topic_name"] or topic_meta.get("display_name") or (row["streamer"] or ""),
+                    "topic_url": build_topic_url(tid) if tid > 0 else vod_url,
                     "message_id": mid,
-                    "url": build_vod_url(tid, mid),
+                    "url": vod_url,
                     "title": row["title"] or "VOD",
                     "streamer": row["streamer"] or topic_meta.get("display_name") or "",
                     "platform": row["platform"] or "",
