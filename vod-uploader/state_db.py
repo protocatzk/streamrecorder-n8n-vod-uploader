@@ -149,6 +149,19 @@ class StateDB:
 
             CREATE INDEX IF NOT EXISTS idx_topics_chat_tid
                 ON topics (chat_id, topic_id);
+
+            CREATE TABLE IF NOT EXISTS topic_index_messages (
+                forum_chat_id TEXT NOT NULL,
+                topic_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (forum_chat_id, topic_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS kv_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         self._conn.execute(
@@ -620,6 +633,153 @@ class StateDB:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    # ------------------------------------------------------- Topic index pins
+
+    def get_topic_index_message_id(self, forum_chat_id: str, topic_id: int) -> Optional[int]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT message_id FROM topic_index_messages
+                WHERE forum_chat_id = ? AND topic_id = ?
+                """,
+                (str(forum_chat_id), int(topic_id)),
+            ).fetchone()
+            return int(row["message_id"]) if row else None
+
+    def set_topic_index_message_id(self, forum_chat_id: str, topic_id: int, message_id: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO topic_index_messages (forum_chat_id, topic_id, message_id, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(forum_chat_id, topic_id) DO UPDATE SET
+                    message_id = excluded.message_id,
+                    updated_at = excluded.updated_at
+                """,
+                (str(forum_chat_id), int(topic_id), int(message_id), _utcnow()),
+            )
+            self._conn.commit()
+
+    def delete_topic_index_message_id(self, forum_chat_id: str, topic_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM topic_index_messages WHERE forum_chat_id = ? AND topic_id = ?",
+                (str(forum_chat_id), int(topic_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def query_recent_vods(
+        self,
+        topic_id: int,
+        limit: int = 15,
+        forum_chat_id: str | None = None,
+    ) -> tuple[List[Dict[str, Any]], int]:
+        """Liefert die letzten N VODs eines Topics sowie die Gesamtanzahl im Index."""
+        chat_filter = str(forum_chat_id or "").strip()
+        lim = max(1, int(limit))
+        with self._lock:
+            total = int(
+                self._conn.execute(
+                    """
+                    SELECT COUNT(*) FROM vod_index
+                    WHERE topic_id = ? AND (? = '' OR forum_chat_id = '' OR forum_chat_id = ?)
+                    """,
+                    (int(topic_id), chat_filter, chat_filter),
+                ).fetchone()[0]
+            )
+            rows = self._conn.execute(
+                """
+                SELECT * FROM vod_index
+                WHERE topic_id = ? AND (? = '' OR forum_chat_id = '' OR forum_chat_id = ?)
+                ORDER BY finished_at DESC, id DESC
+                LIMIT ?
+                """,
+                (int(topic_id), chat_filter, chat_filter, lim),
+            ).fetchall()
+        entries: List[Dict[str, Any]] = []
+        for row in rows:
+            try:
+                mids = json.loads(row["message_ids_json"] or "[]")
+            except json.JSONDecodeError:
+                mids = []
+            entries.append({
+                "key": row["key"],
+                "job_id": row["job_id"],
+                "forum_chat_id": row["forum_chat_id"],
+                "topic_id": int(row["topic_id"]),
+                "message_id": int(row["message_id"]),
+                "message_ids": mids if isinstance(mids, list) else [],
+                "streamer": row["streamer"] or "",
+                "topic_name": row["topic_name"] or "",
+                "title": row["title"] or "VOD",
+                "platform": row["platform"] or "",
+                "duration": row["duration"] or "",
+                "size_mb": row["size_mb"],
+                "recorded_at": row["recorded_at"] or "",
+                "finished_at": row["finished_at"] or "",
+            })
+        return entries, total
+
+    def query_vod_stats_since(self, since_iso: str) -> Dict[str, Any]:
+        """Aggregiert archivierte VODs ab einem ISO-UTC-Zeitstempel fuer den Digest."""
+        with self._lock:
+            total_all = int(
+                self._conn.execute("SELECT COUNT(*) FROM vod_index").fetchone()[0]
+            )
+            agg = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt, COALESCE(SUM(size_mb), 0.0) AS total_mb
+                FROM vod_index
+                WHERE finished_at >= ?
+                """,
+                (str(since_iso),),
+            ).fetchone()
+            top_rows = self._conn.execute(
+                """
+                SELECT
+                    COALESCE(NULLIF(topic_name, ''), NULLIF(streamer, ''), 'Unbekannt') AS label,
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(size_mb), 0.0) AS total_mb
+                FROM vod_index
+                WHERE finished_at >= ?
+                GROUP BY label
+                ORDER BY cnt DESC, total_mb DESC
+                LIMIT 5
+                """,
+                (str(since_iso),),
+            ).fetchall()
+        return {
+            "count": int(agg["cnt"] or 0),
+            "total_size_mb": float(agg["total_mb"] or 0.0),
+            "total_all": total_all,
+            "top_topics": [
+                {
+                    "label": row["label"],
+                    "count": int(row["cnt"] or 0),
+                    "size_mb": float(row["total_mb"] or 0.0),
+                }
+                for row in top_rows
+            ],
+        }
+
+    # ---------------------------------------------------------------- KV meta
+
+    def get_meta(self, key: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM kv_meta WHERE key = ?", (str(key),)
+            ).fetchone()
+            return str(row["value"]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)",
+                (str(key), str(value)),
+            )
+            self._conn.commit()
 
     def stats(self) -> Dict[str, int]:
         with self._lock:

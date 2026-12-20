@@ -390,6 +390,20 @@ class JobStore:
             if mtime < cutoff:
                 shutil.rmtree(path, ignore_errors=True)
 
+    def job_counts(self) -> Dict[str, int]:
+        queued = 0
+        failed = 0
+        retried = 0
+        for record in self._jobs.values():
+            st = record.get("status")
+            if st in ("queued", "running"):
+                queued += 1
+            elif st == "failed":
+                failed += 1
+            if int(record.get("attempts") or 0) > 1:
+                retried += 1
+        return {"queued": queued, "failed": failed, "retried": retried}
+
     def summary(self) -> Dict[str, Any]:
         return {
             "dir": self.base_dir,

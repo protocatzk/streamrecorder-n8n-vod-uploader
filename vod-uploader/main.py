@@ -36,6 +36,7 @@ from template_loader import LOGIN_HTML, DASHBOARD_HTML, TOPICS_HTML, STATIC_DIR
 from job_store import JobStore
 from state_db import StateDB
 from streamrecorder_poller import StreamrecorderPoller
+from telegram_reports import DigestScheduler, TopicIndexManager
 from auth_utils import (
     build_topic_link,
     parse_n8n_webhooks,
@@ -151,6 +152,15 @@ STREAMRECORDER_POLL_INTERVAL = int(os.getenv('STREAMRECORDER_POLL_INTERVAL_SECON
 STREAMRECORDER_LIMIT_PER_TARGET = int(os.getenv('STREAMRECORDER_LIMIT_PER_TARGET', '10'))
 STREAMRECORDER_REQUEST_TIMEOUT = int(os.getenv('STREAMRECORDER_REQUEST_TIMEOUT', '30'))
 STREAMRECORDER_CHAT_ID = os.getenv('STREAMRECORDER_CHAT_ID', '').strip() or DEFAULT_CHAT_ID
+
+# --- Angepinnte Topic-Uebersicht & Digest (Issue #15) ---
+TOPIC_INDEX_ENABLED = os.getenv('TOPIC_INDEX_ENABLED', 'false').lower() in ('true', '1', 'yes')
+TOPIC_INDEX_LIMIT = max(1, min(50, int(os.getenv('TOPIC_INDEX_LIMIT', '15'))))
+DIGEST_ENABLED = os.getenv('DIGEST_ENABLED', 'false').lower() in ('true', '1', 'yes')
+DIGEST_INTERVAL = os.getenv('DIGEST_INTERVAL', 'daily').strip().lower() or 'daily'
+DIGEST_HOUR_UTC = max(0, min(23, int(os.getenv('DIGEST_HOUR_UTC', '8'))))
+DIGEST_WEEKDAY = max(0, min(6, int(os.getenv('DIGEST_WEEKDAY', '0'))))
+DIGEST_CHAT_ID = os.getenv('DIGEST_CHAT_ID', '').strip() or None
 
 # --- notube.cc Download ---
 NOTUBE_COOKIES_FILE = os.getenv('NOTUBE_COOKIES_FILE') or '/app/ytdlp/notube_cookies.txt'
@@ -1328,6 +1338,18 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     "size_mb": actual_size_mb,
                     "recorded_at": recorded_at,
                 })
+                if topic_index_manager.enabled:
+                    try:
+                        await topic_index_manager.refresh_topic(
+                            client=state.telegram_client,
+                            forum_chat_id=str(forum_chat_id),
+                            topic_id=int(target_topic_id),
+                            topic_name=topic_title if 'topic_title' in locals() else streamer,
+                        )
+                    except Exception as idx_err:
+                        logger.warning(
+                            f"[{job_id}] Konnte angepinnte Topic-Uebersicht nicht aktualisieren: {idx_err}"
+                        )
 
             await JOB_STORE.acomplete(key)
             return {
@@ -1692,6 +1714,105 @@ async def handle_streamrecorder_check(request):
     )
 
 
+def _get_digest_targets() -> list[str]:
+    if DIGEST_CHAT_ID:
+        return [t.strip() for t in DIGEST_CHAT_ID.split(',') if t.strip()]
+    if ALERT_CHAT_ID:
+        return [t.strip() for t in ALERT_CHAT_ID.split(',') if t.strip()]
+    return [u.strip() for u in ALLOWED_DASHBOARD_USERS.split(',') if u.strip()]
+
+
+topic_index_manager = TopicIndexManager(
+    state_dir=STATE_DIR,
+    channel_username=TELEGRAM_CHANNEL_USERNAME,
+    vod_index_file=JOB_STORE.vod_index_file,
+    db=STATE_DB,
+    enabled=TOPIC_INDEX_ENABLED,
+    limit=TOPIC_INDEX_LIMIT,
+)
+
+digest_scheduler = DigestScheduler(
+    state_dir=STATE_DIR,
+    vod_index_file=JOB_STORE.vod_index_file,
+    db=STATE_DB,
+    enabled=DIGEST_ENABLED,
+    interval=DIGEST_INTERVAL,
+    hour_utc=DIGEST_HOUR_UTC,
+    weekday=DIGEST_WEEKDAY,
+    get_client=lambda: state.telegram_client,
+    get_targets=_get_digest_targets,
+    get_job_stats=JOB_STORE.job_counts,
+    get_rss_status=rss_archiver.status,
+    get_sr_status=streamrecorder_poller.status,
+    sr_cookie_files=STREAMRECORDER_COOKIE_FILES,
+    cookies_dir=os.path.dirname(NOTUBE_COOKIES_FILE) or "/app/ytdlp",
+)
+
+
+async def handle_topic_index_refresh(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    if not state.telegram_client:
+        return _json_error("Telegram-Client ist noch nicht verbunden.", 503)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        chat_id = resolve_topic_chat(data.get("chat_id") or request.query.get("chat_id"))
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    raw_tid = data.get("topic_id") or request.query.get("topic_id")
+    if raw_tid not in (None, ""):
+        try:
+            tid = parse_topic_id(raw_tid)
+        except ValueError as exc:
+            return _json_error(str(exc))
+        aliases = [a for a, t in topic_manager.list_topics(chat_id).items() if t == tid]
+        name = str(data.get("topic_name") or "").strip() or (
+            choose_topic_display_name(aliases) if aliases else f"Topic {tid}"
+        )
+        res = await topic_index_manager.refresh_topic(
+            client=state.telegram_client,
+            forum_chat_id=chat_id,
+            topic_id=tid,
+            topic_name=name,
+        )
+        return web.json_response(res)
+
+    groups: dict[int, list[str]] = {}
+    for alias, tid in topic_manager.list_topics(chat_id).items():
+        groups.setdefault(tid, []).append(alias)
+    topic_names = {tid: choose_topic_display_name(aliases) for tid, aliases in groups.items()}
+    res = await topic_index_manager.refresh_all_topics(
+        client=state.telegram_client,
+        forum_chat_id=chat_id,
+        topic_names=topic_names,
+    )
+    return web.json_response(res)
+
+
+async def handle_digest_status(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    return web.json_response(digest_scheduler.status())
+
+
+async def handle_digest_send(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    dry_run = str(request.query.get("dry_run", "")).strip().lower() in ("1", "true", "yes")
+    res = await digest_scheduler.send_digest(dry_run=dry_run)
+    status_code = 200 if res.get("status") in ("sent", "preview") else 502
+    return web.json_response(res, status=status_code)
+
+
 async def handle_streamrecorder_cookie(request):
     if not is_internal_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
@@ -1883,6 +2004,8 @@ async def handle_health(request):
         "forward_drop_author": FORWARD_DROP_AUTHOR,
         "rss": rss_archiver.summary(),
         "streamrecorder": streamrecorder_poller.summary(),
+        "topic_index": topic_index_manager.summary(),
+        "digest": digest_scheduler.summary(),
     })
 
 # --- Dashboard & Telegram Authentication Handlers ---
@@ -2281,6 +2404,8 @@ async def handle_dashboard_status(request):
         "logs": list(state.log_buffer),
         "rss": rss_archiver.status(),
         "streamrecorder": streamrecorder_poller.status(),
+        "topic_index": topic_index_manager.summary(),
+        "digest": digest_scheduler.status(),
         "channel_username": TELEGRAM_CHANNEL_USERNAME,
         "n8n_workflows": sorted(N8N_WEBHOOKS)
     })
@@ -2484,6 +2609,17 @@ async def on_startup(app):
     else:
         logger.info("Streamrecorder-Poller ist deaktiviert (STREAMRECORDER_ENABLED=false).")
 
+    if DIGEST_ENABLED:
+        digest_scheduler.start()
+        logger.info(
+            "Telegram-Digest aktiviert (Intervall: %s, Stunde UTC: %02d:00, Wochentag: %d).",
+            digest_scheduler.interval,
+            digest_scheduler.hour_utc,
+            digest_scheduler.weekday,
+        )
+    else:
+        logger.info("Telegram-Digest ist deaktiviert (DIGEST_ENABLED=false).")
+
     # Hintergrund-Worker fuer persistente Queue + Wiederaufnahme nach Neustart
     state.worker_task = asyncio.create_task(job_worker_loop())
 
@@ -2577,6 +2713,7 @@ async def on_cleanup(app):
             pass
     rss_archiver.stop()
     streamrecorder_poller.stop()
+    digest_scheduler.stop()
     if state.user_client:
         await state.user_client.disconnect()
         logger.info("Telegram User-Upload-Client getrennt.")
@@ -2609,6 +2746,9 @@ def create_app():
     app.router.add_post('/rss/retry', handle_rss_retry_reset)
     app.router.add_get('/streamrecorder/status', handle_streamrecorder_status)
     app.router.add_post('/streamrecorder/check', handle_streamrecorder_check)
+    app.router.add_post('/topics/index/refresh', handle_topic_index_refresh)
+    app.router.add_get('/digest/status', handle_digest_status)
+    app.router.add_post('/digest/send', handle_digest_send)
     # Alias unter dem Traefik-Prefix, damit das Dashboard den Endpunkt erreicht.
     app.router.add_post('/voduploader/rss/check', handle_rss_check)
     app.router.add_get('/voduploader/rss/status', handle_rss_status)
@@ -2616,6 +2756,9 @@ def create_app():
     app.router.add_post('/voduploader/api/rss/retry', handle_rss_retry_reset)
     app.router.add_get('/voduploader/api/streamrecorder/status', handle_streamrecorder_status)
     app.router.add_post('/voduploader/api/streamrecorder/check', handle_streamrecorder_check)
+    app.router.add_post('/voduploader/api/topics/index/refresh', handle_topic_index_refresh)
+    app.router.add_get('/voduploader/api/digest/status', handle_digest_status)
+    app.router.add_post('/voduploader/api/digest/send', handle_digest_send)
 
     # n8n-Workflow-Trigger (Dashboard-Buttons)
     app.router.add_post('/n8n/run', handle_n8n_run)
