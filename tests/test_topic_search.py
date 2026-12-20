@@ -84,6 +84,82 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(res_sql["results"][0]["topic_id"], 55)
             self.assertEqual(res_sql["results"][0]["vods"][0]["title"], "SQLite VOD")
 
+    def test_fts5_vod_search_filters_recent_and_rss_feeds(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vod_search_fts_") as tmpdir:
+            base = Path(tmpdir)
+            db_path = base / "state.db"
+            db = StateDB(str(db_path))
+            db.save_topics({"-10099": {"@Alice": 10, "@Bob": 20}})
+            db.append_vod_index({
+                "topic_id": 10,
+                "message_id": 101,
+                "streamer": "Alice",
+                "topic_name": "@Alice",
+                "title": "Late Night GTA 5 RP Special",
+                "platform": "twitch",
+                "duration": "2:15:00",
+                "size_mb": 2048,
+                "recorded_at": "2026-11-10T22:00:00+00:00",
+                "finished_at": "2026-11-11T00:15:00+00:00",
+                "source": "streamrecorder",
+            })
+            db.append_vod_index({
+                "topic_id": 20,
+                "message_id": 202,
+                "streamer": "Bob",
+                "topic_name": "@Bob",
+                "title": "Cooking Stream with Pasta & Sauce",
+                "platform": "youtube",
+                "duration": "45:10",
+                "size_mb": 650,
+                "recorded_at": "2026-12-01T18:00:00+00:00",
+                "finished_at": "2026-12-01T19:00:00+00:00",
+                "source": "rss",
+            })
+            db.close()
+
+            mod = _load_topic_search({
+                "FORUM_CHAT_ID": "-10099",
+                "STATE_DB_FILE": str(db_path),
+                "TOPICS_CACHE_FILE": str(base / "missing.json"),
+                "VOD_INDEX_FILE": str(base / "missing.jsonl"),
+                "JOBS_FILE": str(base / "missing_jobs.json"),
+            })
+            mod.INDEX.refresh_if_needed()
+
+            # FTS5-Volltextsuche nach VOD-Titel (auch mit Sonderzeichen)
+            res = mod.INDEX.search_vods("gta-5")
+            self.assertEqual(res["count"], 1)
+            self.assertEqual(res["results"][0]["message_id"], 101)
+            if res["fts_available"]:
+                self.assertEqual(res["engine"], "fts5")
+
+            # Plattform-Filter
+            yt = mod.INDEX.search_vods("", platform="youtube")
+            self.assertEqual(yt["count"], 1)
+            self.assertEqual(yt["results"][0]["streamer"], "Bob")
+            self.assertEqual(yt["platforms"], ["twitch", "youtube"])
+
+            # Datumsbereich-Filter
+            nov = mod.INDEX.search_vods("", date_from="2026-11-01", date_to="2026-11-30")
+            self.assertEqual(nov["count"], 1)
+            self.assertEqual(nov["results"][0]["topic_id"], 10)
+
+            # Neueste Uploads zuerst
+            recent = mod.INDEX.search_vods("")
+            self.assertEqual([r["message_id"] for r in recent["results"]], [202, 101])
+
+            # RSS 2.0 Feed pro Topic (inkl. XML-Escaping von "&")
+            topic_xml = mod.INDEX.topic_feed(20)
+            self.assertIsNotNone(topic_xml)
+            self.assertIn("<rss version=\"2.0\">", topic_xml)
+            self.assertIn("Pasta &amp; Sauce", topic_xml)
+            self.assertIsNone(mod.INDEX.topic_feed(99999))
+
+            global_xml = mod.INDEX.recent_feed()
+            self.assertIn("Late Night GTA 5 RP Special", global_xml)
+            self.assertIn("Pasta &amp; Sauce", global_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

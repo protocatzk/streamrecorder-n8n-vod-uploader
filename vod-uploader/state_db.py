@@ -95,6 +95,7 @@ class StateDB:
                 size_mb REAL,
                 recorded_at TEXT NOT NULL DEFAULT '',
                 finished_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
                 UNIQUE(topic_id, message_id)
             );
 
@@ -164,6 +165,56 @@ class StateDB:
             );
             """
         )
+        # Migration: source-Spalte in bestehenden vod_index-Tabellen nachziehen
+        cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(vod_index)").fetchall()
+        }
+        if "source" not in cols:
+            self._conn.execute(
+                "ALTER TABLE vod_index ADD COLUMN source TEXT NOT NULL DEFAULT ''"
+            )
+
+        # FTS5-Volltextindex fuer topic-search (#13) – optional, falls SQLite FTS5 unterstuetzt
+        try:
+            self._conn.executescript(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS vod_index_fts USING fts5(
+                    title,
+                    streamer,
+                    topic_name,
+                    platform,
+                    content='vod_index',
+                    content_rowid='id',
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+
+                CREATE TRIGGER IF NOT EXISTS vod_index_ai AFTER INSERT ON vod_index BEGIN
+                    INSERT INTO vod_index_fts(rowid, title, streamer, topic_name, platform)
+                    VALUES (new.id, new.title, new.streamer, new.topic_name, new.platform);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS vod_index_ad AFTER DELETE ON vod_index BEGIN
+                    INSERT INTO vod_index_fts(vod_index_fts, rowid, title, streamer, topic_name, platform)
+                    VALUES ('delete', old.id, old.title, old.streamer, old.topic_name, old.platform);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS vod_index_au AFTER UPDATE ON vod_index BEGIN
+                    INSERT INTO vod_index_fts(vod_index_fts, rowid, title, streamer, topic_name, platform)
+                    VALUES ('delete', old.id, old.title, old.streamer, old.topic_name, old.platform);
+                    INSERT INTO vod_index_fts(rowid, title, streamer, topic_name, platform)
+                    VALUES (new.id, new.title, new.streamer, new.topic_name, new.platform);
+                END;
+                """
+            )
+            vod_count = int(self._conn.execute("SELECT COUNT(*) FROM vod_index").fetchone()[0])
+            fts_count = int(self._conn.execute("SELECT COUNT(*) FROM vod_index_fts").fetchone()[0])
+            if vod_count > 0 and fts_count == 0:
+                self._conn.execute("INSERT INTO vod_index_fts(vod_index_fts) VALUES('rebuild')")
+        except sqlite3.OperationalError:
+            # SQLite ohne FTS5-Erweiterung: topic-search faellt automatisch auf LIKE/Memory zurueck
+            pass
+
         self._conn.execute(
             "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
@@ -400,8 +451,8 @@ class StateDB:
                 INSERT INTO vod_index (
                     key, job_id, forum_chat_id, topic_id, message_id,
                     message_ids_json, streamer, topic_name, title,
-                    platform, duration, size_mb, recorded_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    platform, duration, size_mb, recorded_at, finished_at, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(topic_id, message_id) DO UPDATE SET
                     key=excluded.key,
                     job_id=excluded.job_id,
@@ -414,7 +465,8 @@ class StateDB:
                     duration=excluded.duration,
                     size_mb=excluded.size_mb,
                     recorded_at=excluded.recorded_at,
-                    finished_at=excluded.finished_at
+                    finished_at=excluded.finished_at,
+                    source=excluded.source
                 """,
                 (
                     entry.get("key"),
@@ -431,6 +483,7 @@ class StateDB:
                     size_val,
                     str(entry.get("recorded_at") or ""),
                     str(entry.get("finished_at") or _utcnow()),
+                    str(entry.get("source") or "").strip().lower(),
                 ),
             )
             self._conn.commit()
@@ -719,8 +772,46 @@ class StateDB:
                 "size_mb": row["size_mb"],
                 "recorded_at": row["recorded_at"] or "",
                 "finished_at": row["finished_at"] or "",
+                "source": (row["source"] if "source" in row.keys() else "") or "",
             })
         return entries, total
+
+    def query_all_recent_vods(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """Liefert die letzten N VODs ueber alle Topics (z. B. fuer Cross-Source-Dedup)."""
+        lim = max(1, int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM vod_index
+                ORDER BY finished_at DESC, id DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ).fetchall()
+        entries: List[Dict[str, Any]] = []
+        for row in rows:
+            try:
+                mids = json.loads(row["message_ids_json"] or "[]")
+            except json.JSONDecodeError:
+                mids = []
+            entries.append({
+                "key": row["key"],
+                "job_id": row["job_id"],
+                "forum_chat_id": row["forum_chat_id"],
+                "topic_id": int(row["topic_id"]),
+                "message_id": int(row["message_id"]),
+                "message_ids": mids if isinstance(mids, list) else [],
+                "streamer": row["streamer"] or "",
+                "topic_name": row["topic_name"] or "",
+                "title": row["title"] or "VOD",
+                "platform": row["platform"] or "",
+                "duration": row["duration"] or "",
+                "size_mb": row["size_mb"],
+                "recorded_at": row["recorded_at"] or "",
+                "finished_at": row["finished_at"] or "",
+                "source": (row["source"] if "source" in row.keys() else "") or "",
+            })
+        return entries
 
     def query_vod_stats_since(self, since_iso: str) -> Dict[str, Any]:
         """Aggregiert archivierte VODs ab einem ISO-UTC-Zeitstempel fuer den Digest."""

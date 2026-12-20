@@ -52,6 +52,11 @@ SETTINGS_SECTIONS: list[dict[str, str]] = [
         "description": "Prüft vor jedem Download und Split, ob genug freier Speicherplatz vorhanden ist.",
     },
     {
+        "id": "dedup",
+        "title": "Cross-Source-Duplikate",
+        "description": "Erkennt identische Streams zwischen Streamrecorder und RSS (Streamer/Topic, Datum, Dauer).",
+    },
+    {
         "id": "general",
         "title": "Allgemein & Alerts",
         "description": "Benachrichtigungs-Cooldown und Weiterleitungsoptionen.",
@@ -324,6 +329,40 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
             {"value": "2.5", "label": "2.5× (konservativ)"},
             {"value": "3.0", "label": "3.0× (sehr sicher)"},
         ],
+    },
+    # --- Cross-Source-Dedup (#14) ---
+    {
+        "key": "cross_source_dedup_mode",
+        "section": "dedup",
+        "type": "select",
+        "label": "Modus",
+        "description": "Verhalten bei erkanntem Cross-Source-Duplikat zwischen Streamrecorder und RSS.",
+        "default": "warn",
+        "options": [
+            {"value": "off", "label": "Aus"},
+            {"value": "warn", "label": "Nur warnen (trotzdem hochladen)"},
+            {"value": "skip", "label": "Automatisch überspringen"},
+        ],
+    },
+    {
+        "key": "cross_source_dedup_window_hours",
+        "section": "dedup",
+        "type": "int",
+        "label": "Zeitfenster (Stunden)",
+        "description": "Maximaler Abstand zwischen Aufnahme- und Veröffentlichungsdatum (1–168h).",
+        "default": 24,
+        "min": 1,
+        "max": 168,
+    },
+    {
+        "key": "cross_source_dedup_duration_tolerance_sec",
+        "section": "dedup",
+        "type": "int",
+        "label": "Dauer-Toleranz (Sekunden)",
+        "description": "Erlaubte Abweichung der Videodauer (zusätzlich zu 5% relativer Toleranz).",
+        "default": 180,
+        "min": 30,
+        "max": 1800,
     },
     # --- Allgemein ---
     {

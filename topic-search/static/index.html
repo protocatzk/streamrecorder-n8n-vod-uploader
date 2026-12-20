@@ -391,6 +391,126 @@
       font-size: 0.9rem;
     }
 
+    /* Tabs & Filters (#13) */
+    .mode-tabs {
+      display: flex;
+      gap: 0.45rem;
+      justify-content: center;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .mode-tab {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 0.48rem 0.95rem;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .mode-tab:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .mode-tab.is-active {
+      background: var(--accent-soft);
+      border-color: rgba(99, 102, 241, 0.55);
+      color: var(--accent-text);
+    }
+
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.85rem;
+    }
+
+    .filter-bar[hidden] { display: none; }
+
+    .filter-control {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 0.44rem 0.7rem;
+      font-family: inherit;
+      font-size: 0.82rem;
+      outline: none;
+    }
+
+    .filter-control:focus {
+      border-color: rgba(99, 102, 241, 0.8);
+    }
+
+    .filter-spacer { flex: 1; }
+
+    .btn-ghost-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      text-decoration: none;
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.44rem 0.78rem;
+      border-radius: 9px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .btn-ghost-sm:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      color: #fff;
+    }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+
+    .vod-card-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.2rem;
+    }
+
+    .plat-tag {
+      font-size: 0.68rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 0.1rem 0.48rem;
+      border-radius: 999px;
+      background: rgba(34, 211, 238, 0.12);
+      border: 1px solid rgba(34, 211, 238, 0.3);
+      color: var(--cyan);
+    }
+
+    .streamer-link {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--accent-text);
+      text-decoration: none;
+    }
+
+    .streamer-link:hover { text-decoration: underline; }
+
     @media (max-width: 560px) {
       .topbar-inner { padding: 0.65rem 0.9rem; }
       .brand-sub { display: none; }
@@ -422,8 +542,14 @@
   <main class="container">
     <section class="hero">
       <h1>Streamer &amp; VODs finden</h1>
-      <p>Durchsuche alle archivierten Topics und springe direkt zu den letzten Uploads in Telegram.</p>
+      <p>Durchsuche archivierte Topics, Volltext-VOD-Titel (FTS5), Plattformen und Zeiträume.</p>
     </section>
+
+    <div class="mode-tabs" role="tablist" aria-label="Ansicht">
+      <button type="button" class="mode-tab is-active" data-mode="topics">Topics</button>
+      <button type="button" class="mode-tab" data-mode="vods">VOD-Suche</button>
+      <button type="button" class="mode-tab" data-mode="recent">Neueste Uploads</button>
+    </div>
 
     <div class="search-box" id="searchBox">
       <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 105.05 13.06l4.2 4.2a1 1 0 001.4-1.42l-4.18-4.2A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z"/></svg>
@@ -439,6 +565,17 @@
       <button id="clearBtn" class="clear-btn" type="button" title="Suche leeren" aria-label="Suche leeren">×</button>
     </div>
 
+    <div class="filter-bar" id="filterBar" hidden>
+      <select id="platformFilter" class="filter-control" aria-label="Plattform filtern">
+        <option value="">Alle Plattformen</option>
+      </select>
+      <input type="date" id="dateFromFilter" class="filter-control" aria-label="Datum von" title="Von Datum" />
+      <input type="date" id="dateToFilter" class="filter-control" aria-label="Datum bis" title="Bis Datum" />
+      <button type="button" id="resetFiltersBtn" class="btn-ghost-sm">Filter zurücksetzen</button>
+      <span class="filter-spacer"></span>
+      <a id="recentFeedLink" class="btn-ghost-sm" href="#" target="_blank" rel="noopener">RSS-Feed ↗</a>
+    </div>
+
     <div class="stats">
       <span id="statsLeft">Lade Index…</span>
       <span id="statsRight"></span>
@@ -451,17 +588,28 @@
     const input = document.getElementById("searchInput");
     const searchBox = document.getElementById("searchBox");
     const clearBtn = document.getElementById("clearBtn");
+    const filterBar = document.getElementById("filterBar");
+    const platformFilter = document.getElementById("platformFilter");
+    const dateFromFilter = document.getElementById("dateFromFilter");
+    const dateToFilter = document.getElementById("dateToFilter");
+    const resetFiltersBtn = document.getElementById("resetFiltersBtn");
+    const recentFeedLink = document.getElementById("recentFeedLink");
     const resultsEl = document.getElementById("results");
     const statsLeft = document.getElementById("statsLeft");
     const statsRight = document.getElementById("statsRight");
     const channelLink = document.getElementById("channelLink");
 
-    const apiBase = window.location.pathname.startsWith("/search")
-      ? "/search/api/search"
-      : "/api/search";
+    const basePrefix = window.location.pathname.startsWith("/search") ? "/search" : "";
+    const topicsApi = `${basePrefix}/api/search`;
+    const vodsApi = `${basePrefix}/api/vods`;
+    const recentApi = `${basePrefix}/api/recent`;
+    recentFeedLink.href = `${basePrefix}/feed/recent.xml`;
 
+    let currentMode = "topics";
     let timer = null;
     let activeController = null;
+    let knownPlatforms = [];
+    let pendingPlatformParam = "";
 
     function esc(str) {
       return String(str || "")
@@ -478,28 +626,52 @@
       return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
     }
 
-    function syncUrl(q) {
+    function updatePlatforms(platforms) {
+      if (!Array.isArray(platforms)) return;
+      const sig = platforms.join(",");
+      if (sig === knownPlatforms.join(",")) return;
+      knownPlatforms = platforms;
+      const current = pendingPlatformParam || platformFilter.value;
+      platformFilter.innerHTML = `<option value="">Alle Plattformen</option>` +
+        platforms.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+      if (current && platforms.includes(current)) {
+        platformFilter.value = current;
+      }
+      pendingPlatformParam = "";
+    }
+
+    function syncUrl() {
       const url = new URL(window.location.href);
-      if (q) url.searchParams.set("q", q);
+      const q = input.value.trim();
+      if (currentMode !== "topics") url.searchParams.set("mode", currentMode);
+      else url.searchParams.delete("mode");
+      if (q && currentMode !== "recent") url.searchParams.set("q", q);
       else url.searchParams.delete("q");
+      if (platformFilter.value) url.searchParams.set("platform", platformFilter.value);
+      else url.searchParams.delete("platform");
+      if (dateFromFilter.value) url.searchParams.set("from", dateFromFilter.value);
+      else url.searchParams.delete("from");
+      if (dateToFilter.value) url.searchParams.set("to", dateToFilter.value);
+      else url.searchParams.delete("to");
       window.history.replaceState({}, "", url);
     }
 
-    function render(data) {
+    function renderTopics(data) {
       if (data.channel && data.channel.startsWith("@")) {
         const clean = data.channel.slice(1);
         channelLink.textContent = `${data.channel} ↗`;
         channelLink.href = `https://t.me/${encodeURIComponent(clean)}`;
       }
+      updatePlatforms(data.platforms);
 
       statsLeft.textContent = data.query
-        ? `${data.count} Treffer für „${data.query}“`
+        ? `${data.count} Topic-Treffer für „${data.query}“`
         : `Zeige ${data.count} von ${data.total_topics} Topics`;
-      const sourceLabel = data.source === "sqlite" ? "SQLite" : "Index";
-      statsRight.textContent = `${data.total_topics} Topics · ${data.indexed_vods} VODs · ${sourceLabel}`;
+      const engineLabel = data.fts_available ? "SQLite · FTS5" : (data.source === "sqlite" ? "SQLite" : "Index");
+      statsRight.textContent = `${data.total_topics} Topics · ${data.indexed_vods} VODs · ${engineLabel}`;
 
       if (!data.results.length) {
-        resultsEl.innerHTML = `<div class="empty-state">Kein Topic für „${esc(data.query)}“ gefunden.</div>`;
+        resultsEl.innerHTML = `<div class="empty-state">Kein Topic für „${esc(data.query)}“ gefunden. Tipp: Wechsle auf <strong>VOD-Suche</strong>, um auch nach VOD-Titeln zu suchen.</div>`;
         return;
       }
 
@@ -515,6 +687,7 @@
           vodsHtml = `<div class="vod-list">` + item.vods.map(v => {
             const metaParts = [];
             if (v.recorded_at || v.finished_at) metaParts.push(formatDate(v.recorded_at || v.finished_at));
+            if (v.platform) metaParts.push(v.platform);
             if (v.duration && v.duration !== "N/A") metaParts.push(v.duration);
             if (v.size_mb) metaParts.push(`${v.size_mb} MB`);
             if (v.parts && v.parts > 1) metaParts.push(`${v.parts} Teile`);
@@ -540,9 +713,10 @@
                   ${aliasesHtml ? `<div class="aliases">${aliasesHtml}</div>` : ""}
                 </div>
               </div>
-              <a class="btn-primary" href="${esc(item.topic_url)}" target="_blank" rel="noopener">
-                Topic öffnen →
-              </a>
+              <div class="card-actions">
+                <a class="btn-ghost-sm" href="${esc(basePrefix + '/feed/' + item.topic_id + '.xml')}" target="_blank" rel="noopener" title="RSS-Feed für dieses Topic">RSS ↗</a>
+                <a class="btn-primary" href="${esc(item.topic_url)}" target="_blank" rel="noopener">Topic öffnen →</a>
+              </div>
             </div>
             <div class="vods-section">
               <div class="vods-label">Letzte VODs</div>
@@ -553,47 +727,137 @@
       }).join("");
     }
 
-    async function runSearch(q) {
+    function renderVods(data) {
+      if (data.channel && data.channel.startsWith("@")) {
+        const clean = data.channel.slice(1);
+        channelLink.textContent = `${data.channel} ↗`;
+        channelLink.href = `https://t.me/${encodeURIComponent(clean)}`;
+      }
+      updatePlatforms(data.platforms);
+
+      const label = currentMode === "recent" ? "Neueste Uploads" : "VOD-Treffer";
+      statsLeft.textContent = data.query
+        ? `${data.count} ${label} für „${data.query}“`
+        : `${data.count} ${label}`;
+      const eng = data.engine === "fts5" ? "FTS5" : (data.source === "sqlite" ? "SQLite" : "Index");
+      statsRight.textContent = `${data.total_topics} Topics · ${data.indexed_vods} VODs · ${eng}`;
+
+      if (!data.results.length) {
+        resultsEl.innerHTML = `<div class="empty-state">Keine passenden VODs gefunden.</div>`;
+        return;
+      }
+
+      resultsEl.innerHTML = data.results.map(v => {
+        const metaParts = [];
+        if (v.recorded_at || v.finished_at) metaParts.push(formatDate(v.recorded_at || v.finished_at));
+        if (v.duration && v.duration !== "N/A") metaParts.push(v.duration);
+        if (v.size_mb) metaParts.push(`${v.size_mb} MB`);
+        if (v.parts && v.parts > 1) metaParts.push(`${v.parts} Teile`);
+        return `
+          <a class="vod-item" href="${esc(v.url)}" target="_blank" rel="noopener">
+            <div style="min-width:0;flex:1;">
+              <div class="vod-card-meta-row">
+                <span class="streamer-link">${esc(v.topic_name || v.streamer || "VOD")}</span>
+                ${v.platform ? `<span class="plat-tag">${esc(v.platform)}</span>` : ""}
+              </div>
+              <div class="vod-title">${esc(v.title)}</div>
+              <div class="vod-meta">${esc(metaParts.join(" · "))}</div>
+            </div>
+            <span class="vod-link-badge">Öffnen →</span>
+          </a>
+        `;
+      }).join("");
+    }
+
+    function setMode(mode, triggerRun = true) {
+      currentMode = mode;
+      document.querySelectorAll(".mode-tab").forEach(btn => {
+        btn.classList.toggle("is-active", btn.dataset.mode === mode);
+      });
+      const isTopics = mode === "topics";
+      const isRecent = mode === "recent";
+      filterBar.hidden = isTopics;
+      searchBox.style.display = isRecent ? "none" : "";
+      input.placeholder = isTopics
+        ? "Streamer oder Alias suchen…"
+        : "VOD-Titel, Streamer oder Plattform suchen…";
+      if (triggerRun) runQuery();
+    }
+
+    async function runQuery() {
       if (activeController) activeController.abort();
       activeController = new AbortController();
+      const q = input.value.trim();
       clearBtn.classList.toggle("visible", q.length > 0);
       searchBox.classList.toggle("has-query", q.length > 0);
-      syncUrl(q);
+      syncUrl();
+
+      let url = "";
+      if (currentMode === "topics") {
+        url = `${topicsApi}?q=${encodeURIComponent(q)}&limit=30`;
+      } else {
+        const params = new URLSearchParams();
+        if (currentMode === "vods" && q) params.set("q", q);
+        if (platformFilter.value) params.set("platform", platformFilter.value);
+        if (dateFromFilter.value) params.set("from", dateFromFilter.value);
+        if (dateToFilter.value) params.set("to", dateToFilter.value);
+        params.set("limit", "60");
+        url = `${currentMode === "recent" ? recentApi : vodsApi}?${params.toString()}`;
+      }
 
       try {
-        const res = await fetch(`${apiBase}?q=${encodeURIComponent(q)}&limit=30`, {
-          signal: activeController.signal
-        });
+        const res = await fetch(url, { signal: activeController.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        render(data);
+        if (currentMode === "topics") renderTopics(data);
+        else renderVods(data);
       } catch (err) {
         if (err.name === "AbortError") return;
         resultsEl.innerHTML = `<div class="empty-state">Fehler beim Laden: ${esc(err.message)}</div>`;
       }
     }
 
+    document.querySelectorAll(".mode-tab").forEach(btn => {
+      btn.addEventListener("click", () => setMode(btn.dataset.mode || "topics"));
+    });
+
     input.addEventListener("input", () => {
       clearTimeout(timer);
-      timer = setTimeout(() => runSearch(input.value.trim()), 150);
+      timer = setTimeout(runQuery, 150);
+    });
+
+    [platformFilter, dateFromFilter, dateToFilter].forEach(el => {
+      el.addEventListener("change", runQuery);
+    });
+
+    resetFiltersBtn.addEventListener("click", () => {
+      platformFilter.value = "";
+      dateFromFilter.value = "";
+      dateToFilter.value = "";
+      runQuery();
     });
 
     clearBtn.addEventListener("click", () => {
       input.value = "";
       input.focus();
-      runSearch("");
+      runQuery();
     });
 
     document.addEventListener("keydown", e => {
-      if (e.key === "/" && document.activeElement !== input && !e.ctrlKey && !e.metaKey) {
+      if (e.key === "/" && currentMode !== "recent" && document.activeElement !== input && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         input.focus();
       }
     });
 
-    const initialQ = new URLSearchParams(window.location.search).get("q") || "";
-    input.value = initialQ;
-    runSearch(initialQ);
+    const params = new URLSearchParams(window.location.search);
+    input.value = params.get("q") || "";
+    pendingPlatformParam = (params.get("platform") || "").toLowerCase();
+    if (params.get("from")) dateFromFilter.value = params.get("from");
+    if (params.get("to")) dateToFilter.value = params.get("to");
+    const initMode = params.get("mode");
+    setMode(initMode === "vods" || initMode === "recent" ? initMode : "topics", false);
+    runQuery();
   </script>
 </body>
 </html>

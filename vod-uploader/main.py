@@ -37,6 +37,11 @@ from job_store import JobStore
 from state_db import StateDB
 from settings_store import SettingsStore
 from cookie_manager import CookieManager, NOTUBE_ACCOUNT_ID
+from cross_source_dedup import (
+    find_cross_source_duplicate,
+    normalize_dedup_mode,
+    read_recent_vod_index_jsonl,
+)
 from streamrecorder_poller import StreamrecorderPoller
 from telegram_reports import (
     DigestScheduler,
@@ -128,6 +133,9 @@ try:
     DISK_SIZE_FACTOR = max(1.0, float(os.getenv('DISK_SIZE_FACTOR', '2.0')))
 except ValueError:
     DISK_SIZE_FACTOR = 2.0
+CROSS_SOURCE_DEDUP_MODE = normalize_dedup_mode(os.getenv('CROSS_SOURCE_DEDUP_MODE', 'warn'))
+CROSS_SOURCE_DEDUP_WINDOW_HOURS = max(1, min(168, int(os.getenv('CROSS_SOURCE_DEDUP_WINDOW_HOURS', '24'))))
+CROSS_SOURCE_DEDUP_DURATION_TOLERANCE_SEC = max(30, min(1800, int(os.getenv('CROSS_SOURCE_DEDUP_DURATION_TOLERANCE_SEC', '180'))))
 
 # --- rss.app Archiv ---
 RSS_ENABLED = os.getenv('RSS_ENABLED', 'true').lower() in ('true', '1', 'yes')
@@ -485,6 +493,56 @@ async def send_cookie_alert(alert_key: str, title: str, details: str = "") -> bo
         except Exception as exc:
             logger.warning(f"Konnte Cookie-Alert an '{target}' nicht senden: {exc}")
     return sent_any
+
+
+def check_cross_source_duplicate(data: dict, job_key: str) -> dict | None:
+    """Prueft einen eingehenden Job auf Cross-Source-Duplikate (Streamrecorder <-> RSS)."""
+    if CROSS_SOURCE_DEDUP_MODE == "off":
+        return None
+    incoming = {
+        "key": job_key,
+        "source": str(data.get("source") or "streamrecorder").strip().lower(),
+        "streamer": data.get("streamer") or "",
+        "topic_name": data.get("topic_name") or "",
+        "title": data.get("title") or "",
+        "duration": data.get("duration"),
+        "recorded_at": data.get("recorded_at") or "",
+        "published": data.get("published") or "",
+        "topic_id": data.get("topic_id"),
+    }
+    candidates: list[dict] = []
+    # 1. Aktive/offene Jobs der jeweils anderen Quelle
+    for rec in JOB_STORE.list_public_jobs():
+        if rec.get("key") == job_key:
+            continue
+        raw_rec = JOB_STORE.get(rec["key"]) or {}
+        payload = raw_rec.get("payload") or {}
+        candidates.append({
+            "key": rec["key"],
+            "job_id": rec.get("job_id") or "",
+            "source": rec.get("source") or "",
+            "streamer": rec.get("streamer") or "",
+            "title": rec.get("title") or "",
+            "duration": payload.get("duration"),
+            "recorded_at": payload.get("recorded_at") or "",
+            "created_at": rec.get("created_at") or "",
+            "topic_id": raw_rec.get("topic_id"),
+        })
+    # 2. Kuerzlich archivierte VODs aus SQLite oder vod_index.jsonl
+    if STATE_DB is not None and hasattr(STATE_DB, "query_all_recent_vods"):
+        try:
+            candidates.extend(STATE_DB.query_all_recent_vods(limit=200))
+        except Exception as exc:
+            logger.warning("Cross-Source-Dedup: Konnte SQLite vod_index nicht lesen: %s", exc)
+    else:
+        candidates.extend(read_recent_vod_index_jsonl(JOB_STORE.vod_index_file, limit=200))
+
+    return find_cross_source_duplicate(
+        incoming,
+        candidates=candidates,
+        window_hours=CROSS_SOURCE_DEDUP_WINDOW_HOURS,
+        duration_tolerance_sec=CROSS_SOURCE_DEDUP_DURATION_TOLERANCE_SEC,
+    )
 
 
 def get_upload_client() -> TelegramClient | None:
@@ -960,6 +1018,30 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
 
             # 2. Video herunterladen oder gespeicherte Datei wiederverwenden
             if need_download:
+                if CROSS_SOURCE_DEDUP_MODE != "off" and int(record.get("attempts") or 0) <= 1:
+                    dedup_hit = check_cross_source_duplicate(data, key)
+                    if dedup_hit:
+                        dedup_msg = (
+                            f"Cross-Source-Duplikat ({source} ↔ {dedup_hit['existing_source']}): "
+                            f"{dedup_hit['existing_streamer']} – '{dedup_hit['existing_title']}' "
+                            f"({dedup_hit['reason']})"
+                        )
+                        logger.warning(f"[{job_id}] {dedup_msg} [Modus: {CROSS_SOURCE_DEDUP_MODE}]")
+                        await send_cookie_alert(
+                            f"cross_source_dup:{key}",
+                            f"Mögliches Cross-Source-Duplikat ({CROSS_SOURCE_DEDUP_MODE.upper()})",
+                            f"Neu: {streamer} - {title} ({source})\n{dedup_msg}",
+                        )
+                        if CROSS_SOURCE_DEDUP_MODE == "skip":
+                            await JOB_STORE.acomplete(key, status="skipped", remember=False)
+                            return {
+                                "status": "skipped",
+                                "reason": "cross_source_duplicate",
+                                "job_id": job_id,
+                                "message": dedup_msg,
+                                "match": dedup_hit,
+                            }, 200
+
                 try:
                     expected_bytes = int(float(filesize_mb) * 1024 * 1024) if filesize_mb not in (None, "", "N/A") else 0
                 except (TypeError, ValueError):
@@ -1490,6 +1572,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     "duration": duration,
                     "size_mb": actual_size_mb,
                     "recorded_at": recorded_at,
+                    "source": source,
                 })
                 if topic_index_manager.enabled:
                     try:
@@ -1969,6 +2052,9 @@ SETTINGS_STORE = SettingsStore(
         "upload_target_part_gb": UPLOAD_TARGET_PART_GB_RAW,
         "disk_min_free_gb": DISK_MIN_FREE_GB,
         "disk_size_factor": str(round(DISK_SIZE_FACTOR, 1)) if str(round(DISK_SIZE_FACTOR, 1)) in ("1.0", "1.5", "2.0", "2.5", "3.0") else "2.0",
+        "cross_source_dedup_mode": CROSS_SOURCE_DEDUP_MODE,
+        "cross_source_dedup_window_hours": CROSS_SOURCE_DEDUP_WINDOW_HOURS,
+        "cross_source_dedup_duration_tolerance_sec": CROSS_SOURCE_DEDUP_DURATION_TOLERANCE_SEC,
         "alert_cooldown_seconds": ALERT_COOLDOWN_SECONDS,
         "forward_drop_author": FORWARD_DROP_AUTHOR,
     },
@@ -1981,6 +2067,7 @@ def apply_runtime_settings(values: dict, *, start_services: bool = True) -> dict
     global PARALLEL_WORKERS, DOWNLOAD_INACTIVITY_TIMEOUT
     global UPLOAD_SPLIT_THRESHOLD_GB_RAW, UPLOAD_TARGET_PART_GB_RAW
     global DISK_MIN_FREE_GB, DISK_SIZE_FACTOR
+    global CROSS_SOURCE_DEDUP_MODE, CROSS_SOURCE_DEDUP_WINDOW_HOURS, CROSS_SOURCE_DEDUP_DURATION_TOLERANCE_SEC
     cancelled_jobs: list[str] = []
 
     # Topic-Index
@@ -2045,6 +2132,13 @@ def apply_runtime_settings(values: dict, *, start_services: bool = True) -> dict
         DISK_SIZE_FACTOR = max(1.0, float(values.get("disk_size_factor") or 2.0))
     except (TypeError, ValueError):
         DISK_SIZE_FACTOR = 2.0
+
+    # Cross-Source-Dedup
+    CROSS_SOURCE_DEDUP_MODE = normalize_dedup_mode(values.get("cross_source_dedup_mode"))
+    CROSS_SOURCE_DEDUP_WINDOW_HOURS = max(1, min(168, int(values.get("cross_source_dedup_window_hours") or 24)))
+    CROSS_SOURCE_DEDUP_DURATION_TOLERANCE_SEC = max(
+        30, min(1800, int(values.get("cross_source_dedup_duration_tolerance_sec") or 180))
+    )
 
     # Allgemein
     ALERT_COOLDOWN_SECONDS = max(60, int(values.get("alert_cooldown_seconds") or 21600))
