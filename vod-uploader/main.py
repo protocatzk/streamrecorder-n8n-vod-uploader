@@ -35,6 +35,7 @@ from rss_archiver import (
 from template_loader import LOGIN_HTML, DASHBOARD_HTML, TOPICS_HTML, STATIC_DIR
 from job_store import JobStore
 from state_db import StateDB
+from streamrecorder_poller import StreamrecorderPoller
 from auth_utils import (
     build_topic_link,
     parse_n8n_webhooks,
@@ -137,6 +138,19 @@ RSS_BOT_PAUSE_SECONDS = int(os.getenv('RSS_BOT_PAUSE_SECONDS', '3600'))
 RSS_LIVE_MAX_AGE_DAYS = int(os.getenv('RSS_LIVE_MAX_AGE_DAYS', '7'))
 RSS_RETRY_MAX_AGE_DAYS = int(os.getenv('RSS_RETRY_MAX_AGE_DAYS', '30'))
 RSS_MAX_RETRIES_PER_POLL = int(os.getenv('RSS_MAX_RETRIES_PER_POLL', '3'))
+
+# --- Streamrecorder Poller (n8n-Ersatz, Issue #9) ---
+STREAMRECORDER_ENABLED = os.getenv('STREAMRECORDER_ENABLED', 'false').lower() in ('true', '1', 'yes')
+STREAMRECORDER_SHADOW_MODE = os.getenv('STREAMRECORDER_SHADOW_MODE', 'true').lower() in ('true', '1', 'yes')
+STREAMRECORDER_ACCOUNTS = [
+    a.strip().lower()
+    for a in os.getenv('STREAMRECORDER_ACCOUNTS', 'ripperchieff,karpfenchieff,karbfenchieff').split(',')
+    if a.strip()
+]
+STREAMRECORDER_POLL_INTERVAL = int(os.getenv('STREAMRECORDER_POLL_INTERVAL_SECONDS', '900'))
+STREAMRECORDER_LIMIT_PER_TARGET = int(os.getenv('STREAMRECORDER_LIMIT_PER_TARGET', '10'))
+STREAMRECORDER_REQUEST_TIMEOUT = int(os.getenv('STREAMRECORDER_REQUEST_TIMEOUT', '30'))
+STREAMRECORDER_CHAT_ID = os.getenv('STREAMRECORDER_CHAT_ID', '').strip() or DEFAULT_CHAT_ID
 
 # --- notube.cc Download ---
 NOTUBE_COOKIES_FILE = os.getenv('NOTUBE_COOKIES_FILE') or '/app/ytdlp/notube_cookies.txt'
@@ -1620,6 +1634,64 @@ STREAMRECORDER_COOKIE_FILES = {
 }
 
 
+async def enqueue_streamrecorder_item(data: dict) -> dict:
+    """Reiht ein vom StreamrecorderPoller gefundenes Video persistent in die Upload-Queue ein."""
+    key = JOB_STORE.key_for(data)
+    if key in state.job_running:
+        return {"status": "duplicate", "reason": "running", "key": key}
+    if JOB_STORE.is_done(key):
+        return {"status": "duplicate", "reason": "already_done", "key": key}
+    existing = JOB_STORE.get(key)
+    if existing is not None:
+        if existing.get("status") == "queued":
+            return {"status": "duplicate", "reason": "queued", "key": key, "job_id": existing.get("job_id")}
+        merged = {**(existing.get("payload") or {}), **data}
+        record = await JOB_STORE.aupdate(key, payload=merged, status="queued", stage="queued", error=None)
+    else:
+        job_id = str(data.get("recording_id") or "") or str(uuid.uuid4())[:8]
+        record = await JOB_STORE.acreate(key, data, job_id)
+    state.job_cancel_requested.pop(key, None)
+    if state.cancelled_jobs.pop(key, None) is not None:
+        await state.asave_cancelled_jobs()
+    notify_job_worker()
+    return {"status": "accepted", "key": key, "job_id": record.get("job_id")}
+
+
+streamrecorder_poller = StreamrecorderPoller(
+    on_item=enqueue_streamrecorder_item,
+    cookie_files=STREAMRECORDER_COOKIE_FILES,
+    cookies_dir=os.path.dirname(NOTUBE_COOKIES_FILE) or "/app/ytdlp",
+    accounts=STREAMRECORDER_ACCOUNTS,
+    interval_seconds=STREAMRECORDER_POLL_INTERVAL,
+    limit_per_target=STREAMRECORDER_LIMIT_PER_TARGET,
+    request_timeout=STREAMRECORDER_REQUEST_TIMEOUT,
+    chat_id=STREAMRECORDER_CHAT_ID,
+    enabled=STREAMRECORDER_ENABLED,
+    shadow_mode=STREAMRECORDER_SHADOW_MODE,
+    on_cookie_alert=send_cookie_alert,
+)
+
+
+async def handle_streamrecorder_status(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    return web.json_response(streamrecorder_poller.status())
+
+
+async def handle_streamrecorder_check(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    if not STREAMRECORDER_ENABLED:
+        return web.json_response({"status": "disabled"}, status=503)
+    started = streamrecorder_poller.trigger()
+    return web.json_response(
+        {"status": "started" if started else "busy"},
+        status=202 if started else 409,
+    )
+
+
 async def handle_streamrecorder_cookie(request):
     if not is_internal_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
@@ -1809,7 +1881,8 @@ async def handle_health(request):
         "chat_id": DEFAULT_CHAT_ID,
         "forum_chat_id": DEFAULT_FORUM_CHAT_ID,
         "forward_drop_author": FORWARD_DROP_AUTHOR,
-        "rss": rss_archiver.summary()
+        "rss": rss_archiver.summary(),
+        "streamrecorder": streamrecorder_poller.summary(),
     })
 
 # --- Dashboard & Telegram Authentication Handlers ---
@@ -2206,6 +2279,7 @@ async def handle_dashboard_status(request):
         "history": list(state.history),
         "logs": list(state.log_buffer),
         "rss": rss_archiver.status(),
+        "streamrecorder": streamrecorder_poller.status(),
         "n8n_workflows": sorted(N8N_WEBHOOKS)
     })
 
@@ -2397,6 +2471,17 @@ async def on_startup(app):
     else:
         logger.info("RSS-Archiv ist deaktiviert (RSS_ENABLED=false).")
 
+    if STREAMRECORDER_ENABLED:
+        streamrecorder_poller.start()
+        logger.info(
+            "Streamrecorder-Poller aktiviert (Accounts: %s, Intervall: %ss, Shadow-Mode: %s).",
+            ", ".join(streamrecorder_poller.accounts) or "-",
+            STREAMRECORDER_POLL_INTERVAL,
+            STREAMRECORDER_SHADOW_MODE,
+        )
+    else:
+        logger.info("Streamrecorder-Poller ist deaktiviert (STREAMRECORDER_ENABLED=false).")
+
     # Hintergrund-Worker fuer persistente Queue + Wiederaufnahme nach Neustart
     state.worker_task = asyncio.create_task(job_worker_loop())
 
@@ -2489,6 +2574,7 @@ async def on_cleanup(app):
         except asyncio.CancelledError:
             pass
     rss_archiver.stop()
+    streamrecorder_poller.stop()
     if state.user_client:
         await state.user_client.disconnect()
         logger.info("Telegram User-Upload-Client getrennt.")
@@ -2511,11 +2597,15 @@ def create_app():
     app.router.add_get('/rss/status', handle_rss_status)
     app.router.add_post('/rss/backfill', handle_rss_backfill)
     app.router.add_post('/rss/retry', handle_rss_retry_reset)
+    app.router.add_get('/streamrecorder/status', handle_streamrecorder_status)
+    app.router.add_post('/streamrecorder/check', handle_streamrecorder_check)
     # Alias unter dem Traefik-Prefix, damit das Dashboard den Endpunkt erreicht.
     app.router.add_post('/voduploader/rss/check', handle_rss_check)
     app.router.add_get('/voduploader/rss/status', handle_rss_status)
     app.router.add_post('/voduploader/rss/backfill', handle_rss_backfill)
     app.router.add_post('/voduploader/api/rss/retry', handle_rss_retry_reset)
+    app.router.add_get('/voduploader/api/streamrecorder/status', handle_streamrecorder_status)
+    app.router.add_post('/voduploader/api/streamrecorder/check', handle_streamrecorder_check)
 
     # n8n-Workflow-Trigger (Dashboard-Buttons)
     app.router.add_post('/n8n/run', handle_n8n_run)

@@ -89,6 +89,41 @@
       <div id="rssFeedList"></div>
     </div>
 
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <span>Streamrecorder-Poller</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+          <span class="badge badge-idle" id="srBadge">–</span>
+          <button class="btn-logout" id="srBtn" onclick="triggerStreamrecorder()">Jetzt prüfen</button>
+        </div>
+      </div>
+      <div class="rss-grid">
+        <div>
+          <div class="stat-label">Accounts</div>
+          <div class="stat-value" id="srAccounts">-</div>
+        </div>
+        <div>
+          <div class="stat-label">Gefunden</div>
+          <div class="stat-value" id="srFound">0</div>
+        </div>
+        <div>
+          <div class="stat-label">Eingereiht</div>
+          <div class="stat-value" id="srEnqueued" style="color: var(--emerald);">0</div>
+        </div>
+        <div>
+          <div class="stat-label">Shadow / Duplikate</div>
+          <div class="stat-value" id="srShadow">0 / 0</div>
+        </div>
+        <div>
+          <div class="stat-label">Letzter Lauf</div>
+          <div class="stat-value" id="srLastRun" style="font-size: 1rem;">-</div>
+        </div>
+      </div>
+      <div id="srAccountList"></div>
+    </div>
+
     <!-- n8n Workflows -->
     <div class="card" id="n8nCard" style="margin-bottom: 2rem; display: none;">
       <div class="card-header">

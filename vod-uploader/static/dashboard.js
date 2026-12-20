@@ -349,6 +349,79 @@ async function triggerN8n(name, btn) {
   }, 4000);
 }
 
+function renderStreamrecorder(sr) {
+  if (!sr) return;
+  const accounts = sr.accounts || [];
+  const totals = sr.totals || {};
+  document.getElementById('srAccounts').innerText = accounts.length || '0';
+  document.getElementById('srFound').innerText = totals.found || 0;
+  document.getElementById('srEnqueued').innerText = totals.enqueued || 0;
+  document.getElementById('srShadow').innerText = `${totals.shadow || 0} / ${totals.duplicates || 0}`;
+  document.getElementById('srLastRun').innerText = sr.last_poll_finished ? formatTs(sr.last_poll_finished) : '-';
+
+  const badge = document.getElementById('srBadge');
+  if (!sr.enabled) {
+    badge.className = 'badge badge-idle';
+    badge.innerText = 'AUS';
+  } else if (sr.running) {
+    badge.className = 'badge badge-live';
+    badge.innerText = sr.shadow_mode ? 'SHADOW LÄUFT' : 'LÄUFT';
+  } else if (sr.last_error) {
+    badge.className = 'badge badge-live';
+    badge.innerText = 'FEHLER';
+    badge.title = sr.last_error;
+  } else if (sr.shadow_mode) {
+    badge.className = 'badge badge-idle';
+    badge.innerText = 'SHADOW-MODE';
+    badge.title = 'Loggt nur gefundene Videos – keine doppelten Uploads mit n8n.';
+  } else {
+    badge.className = 'badge badge-idle';
+    badge.innerText = 'AKTIV';
+  }
+
+  const list = document.getElementById('srAccountList');
+  if (!accounts.length) {
+    list.innerHTML = '<div class="empty-state" style="padding: 1rem;">Keine Streamrecorder-Accounts konfiguriert.</div>';
+    return;
+  }
+  list.innerHTML = accounts.map(acc => {
+    const dot = acc.ok === false ? 'rss-dot-error' : (acc.ok === true ? 'rss-dot-ok' : 'rss-dot-idle');
+    const info = acc.error
+      ? escapeHtml(acc.error)
+      : `${acc.targets || 0} Targets${acc.checked_at ? ' • ' + formatTs(acc.checked_at) : ''}`;
+    return `
+      <div class="rss-feed-row">
+        <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+          <span class="rss-dot ${dot}"></span>
+          <span style="font-weight: 600;">${escapeHtml(acc.account)}</span>
+        </div>
+        <span style="color: var(--text-muted); font-size: 0.78rem; text-align: right;">${info}</span>
+      </div>
+    `;
+  }).join('');
+}
+
+async function triggerStreamrecorder() {
+  const btn = document.getElementById('srBtn');
+  btn.disabled = true;
+  btn.innerText = 'Startet...';
+  let label = 'Jetzt prüfen';
+  try {
+    const res = await fetch('/voduploader/api/streamrecorder/check', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) label = 'Gestartet';
+    else if (data.status === 'busy') label = 'Läuft bereits';
+    else label = 'Deaktiviert';
+  } catch (e) {
+    label = 'Fehler';
+  }
+  btn.innerText = label;
+  setTimeout(() => {
+    btn.disabled = false;
+    btn.innerText = 'Jetzt prüfen';
+  }, 4000);
+}
+
 function connectSSE() {
   if (sseSource) sseSource.close();
   sseSource = new EventSource('/voduploader/api/events');
@@ -364,6 +437,7 @@ function connectSSE() {
       if (data.history !== undefined) renderHistory(data.history);
       if (data.logs !== undefined) renderLogs(data.logs);
       if (data.rss !== undefined) renderRss(data.rss);
+      if (data.streamrecorder !== undefined) renderStreamrecorder(data.streamrecorder);
       if (data.n8n_workflows !== undefined) renderN8nButtons(data.n8n_workflows);
     } catch (err) {}
   };
@@ -390,6 +464,7 @@ async function initialFetch() {
     renderHistory(data.history);
     renderLogs(data.logs);
     if (data.rss !== undefined) renderRss(data.rss);
+    if (data.streamrecorder !== undefined) renderStreamrecorder(data.streamrecorder);
     if (data.n8n_workflows !== undefined) renderN8nButtons(data.n8n_workflows);
   } catch (e) {}
 }
