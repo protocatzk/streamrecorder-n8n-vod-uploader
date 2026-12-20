@@ -3,220 +3,256 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ripper VOD | Live-Dashboard</title>
+  <title>Ripper VOD · Live-Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/dashboard.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/voduploader/static/dashboard.css?v=20261220">
 </head>
 <body>
-  <div class="container">
-    <header>
+  <header class="topbar">
+    <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-logo">
-          <svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10.5 6l-5-3v6l5-3z"/></svg>
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 017.5 4h9A2.5 2.5 0 0119 6.5v11a2.5 2.5 0 01-2.5 2.5h-9A2.5 2.5 0 015 17.5v-11zm5.2 2.4v6.2l5.2-3.1-5.2-3.1z"/></svg>
         </div>
-        <div>
-          <div class="brand-title">Ripper VOD Uploader</div>
-          <div class="brand-subtitle">Automatisches Telegram Topic-Archiv</div>
+        <div class="brand-text">
+          <div class="brand-title">Ripper VOD</div>
+          <div class="brand-subtitle">
+            <span class="conn-dot conn-connecting" id="connDot"></span>
+            <span id="connLabel">Verbindet…</span>
+          </div>
         </div>
       </div>
-      <div class="header-right">
-        <div class="user-pill">
-          <div class="dot"></div>
+
+      <nav class="topbar-nav" aria-label="Hauptnavigation">
+        <a class="nav-link is-active" href="/voduploader">Übersicht</a>
+        <a class="nav-link" href="/voduploader/topics">Topics</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="user-pill" title="Angemeldeter Telegram-Benutzer">
+          <span class="user-dot"></span>
           <span id="userName">Autorisiert</span>
         </div>
-        <a class="btn-nav" href="/voduploader/topics">Topics verwalten</a>
-        <button class="btn-logout" onclick="logout()">Abmelden</button>
+        <button type="button" class="btn btn-ghost" id="logoutBtn">Abmelden</button>
       </div>
-    </header>
+    </div>
+  </header>
 
-    <!-- Stats -->
-    <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-label">Bot Status</div>
-        <div class="stat-value" id="botStatus" style="color: var(--emerald);">Online</div>
+  <main class="container">
+    <!-- KPI Strip -->
+    <section class="kpi-grid" aria-label="Kennzahlen">
+      <div class="kpi-card">
+        <div class="kpi-label">Uploader</div>
+        <div class="kpi-value kpi-ok" id="botStatus">Online</div>
+        <div class="kpi-hint" id="activeSummaryHint">Bereit für neue Jobs</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Warteschlange</div>
-        <div class="stat-value" id="queueCount">0 Jobs</div>
+      <div class="kpi-card">
+        <div class="kpi-label">Warteschlange</div>
+        <div class="kpi-value" id="queueCount">0 Jobs</div>
+        <div class="kpi-hint" id="historySummaryHint">0 in dieser Session</div>
       </div>
-      <a class="stat-card" href="/voduploader/topics" style="text-decoration: none; color: inherit;">
-        <div class="stat-label">Topics gemappt</div>
-        <div class="stat-value" id="topicCount">-</div>
+      <a class="kpi-card kpi-link" href="/voduploader/topics">
+        <div class="kpi-label">Topics gemappt</div>
+        <div class="kpi-value" id="topicCount">–</div>
+        <div class="kpi-hint">Verwalten →</div>
       </a>
-      <div class="stat-card">
-        <div class="stat-label">Ziel-Forum</div>
-        <div class="stat-value" style="font-size: 1.15rem; color: #a5b4fc;">Ripper Archiv</div>
+      <div class="kpi-card">
+        <div class="kpi-label">Ziel-Forum</div>
+        <div class="kpi-value kpi-accent" id="forumName">Ripper Archiv</div>
+        <div class="kpi-hint" id="pollerSummaryHint">Poller werden geladen…</div>
       </div>
-    </div>
+    </section>
 
-    <!-- RSS Archive -->
-    <div class="card" style="margin-bottom: 2rem;">
-      <div class="card-header">
-        <div class="card-title">
-          <span>RSS-Archiv (rss.app)</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-          <span class="badge badge-idle" id="rssBadge">–</span>
-          <button class="btn-logout" id="rssRetryBtn" onclick="resetRssRetries()" title="Retry-Backoff zurücksetzen (z. B. nach Cookie-Wechsel)">Retries zurücksetzen</button>
-          <button class="btn-logout" id="rssBackfillBtn" onclick="triggerRssBackfill()">10 nachholen</button>
-          <button class="btn-logout" id="rssBtn" onclick="triggerRss()">Jetzt prüfen</button>
-        </div>
-      </div>
-      <div class="rss-grid">
-        <div>
-          <div class="stat-label">Feeds</div>
-          <div class="stat-value" id="rssFeeds">-</div>
-        </div>
-        <div>
-          <div class="stat-label">Archiviert</div>
-          <div class="stat-value" id="rssArchived" style="color: var(--emerald);">0</div>
-        </div>
-        <div>
-          <div class="stat-label">Übersprungen</div>
-          <div class="stat-value" id="rssSkipped">0</div>
-        </div>
-        <div>
-          <div class="stat-label" title="Retry, Live-Warteschlange und endgültige Fehler">Wartet / Fehler</div>
-          <div class="stat-value" id="rssFailed" style="color: var(--rose);">0</div>
-        </div>
-        <div>
-          <div class="stat-label">Letzter Lauf</div>
-          <div class="stat-value" id="rssLastRun" style="font-size: 1rem;">-</div>
-        </div>
-      </div>
-      <div id="rssFeedList"></div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">
-          <span>Streamrecorder-Poller</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-          <span class="badge badge-idle" id="srBadge">–</span>
-          <button class="btn-logout" id="srBtn" onclick="triggerStreamrecorder()">Jetzt prüfen</button>
-        </div>
-      </div>
-      <div class="rss-grid">
-        <div>
-          <div class="stat-label">Accounts</div>
-          <div class="stat-value" id="srAccounts">-</div>
-        </div>
-        <div>
-          <div class="stat-label">Gefunden</div>
-          <div class="stat-value" id="srFound">0</div>
-        </div>
-        <div>
-          <div class="stat-label">Eingereiht</div>
-          <div class="stat-value" id="srEnqueued" style="color: var(--emerald);">0</div>
-        </div>
-        <div>
-          <div class="stat-label">Shadow / Duplikate</div>
-          <div class="stat-value" id="srShadow">0 / 0</div>
-        </div>
-        <div>
-          <div class="stat-label">Letzter Lauf</div>
-          <div class="stat-value" id="srLastRun" style="font-size: 1rem;">-</div>
-        </div>
-      </div>
-      <div id="srAccountList"></div>
-    </div>
-
-    <!-- n8n Workflows -->
-    <div class="card" id="n8nCard" style="margin-bottom: 2rem; display: none;">
-      <div class="card-header">
-        <div class="card-title">
-          <span>n8n-Workflows</span>
-        </div>
-        <div id="n8nButtons" style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;"></div>
-      </div>
-      <div style="font-size: 0.8rem; color: var(--text-muted);">
-        Startet den Streamrecorder-Workflow des jeweiligen Accounts sofort – zusätzlich zum 15-Minuten-Intervall.
-      </div>
-    </div>
-
-    <!-- Active + Queue Grid -->
-    <div class="dash-grid">
-      <!-- Active Job Card -->
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">
-            <span>Aktiver Upload</span>
+    <!-- Primary: Active Upload + Queue -->
+    <section class="primary-grid" aria-label="Aktive Verarbeitung">
+      <article class="panel">
+        <header class="panel-header">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">Aktiver Upload</h2>
+            <span class="badge badge-idle" id="activeBadge">IDLE</span>
           </div>
-          <span class="badge" id="activeBadge">IDLE</span>
-        </div>
-
+        </header>
         <div id="activeJobContainer">
           <div class="empty-state">
-            <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
-            <div>Aktuell kein aktiver Upload in Bearbeitung.</div>
-            <div style="font-size: 0.8rem; margin-top: 0.25rem;">Der Bot wartet auf neue Requests von n8n.</div>
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3a1 1 0 011 1v9.59l2.3-2.3a1 1 0 111.4 1.42l-4 4a1 1 0 01-1.4 0l-4-4a1 1 0 111.4-1.42l2.3 2.3V4a1 1 0 011-1zM5 18a1 1 0 011 1v1h12v-1a1 1 0 112 0v2a1 1 0 01-1 1H5a1 1 0 01-1-1v-2a1 1 0 011-1z"/></svg>
+            </div>
+            <div class="empty-title">Gerade kein aktiver Upload</div>
+            <div class="empty-sub">Neue Jobs aus Streamrecorder, RSS oder API erscheinen hier in Echtzeit.</div>
           </div>
         </div>
-      </div>
+      </article>
 
-      <!-- Queue Card -->
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">
-            <span>Warteschlange</span>
+      <article class="panel">
+        <header class="panel-header">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">Warteschlange</h2>
+            <span class="badge badge-idle" id="queueBadge">0 wartend</span>
           </div>
-          <span class="badge badge-idle" id="queueBadge">0 wartend</span>
-        </div>
+        </header>
         <div class="queue-list" id="queueList">
-          <div class="empty-state" style="padding: 1.5rem;">
-            Keine wartenden VODs.
+          <div class="empty-state empty-compact">
+            <div class="empty-sub">Keine wartenden VODs.</div>
           </div>
         </div>
-      </div>
-    </div>
+      </article>
+    </section>
 
-    <!-- History Card -->
-    <div class="card history-card">
-      <div class="card-header">
-        <div class="card-title">
-          <span>Kürzlich archivierte VODs</span>
+    <!-- Sources Grid: Streamrecorder + RSS -->
+    <section class="sources-grid" aria-label="Quellen & Poller">
+      <article class="panel">
+        <header class="panel-header panel-header-wrap">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">Streamrecorder-Poller</h2>
+            <span class="badge badge-idle" id="srBadge">–</span>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-primary" id="srBtn">Jetzt prüfen</button>
+          </div>
+        </header>
+
+        <div class="mini-stats">
+          <div class="mini-stat">
+            <span class="mini-label">Accounts</span>
+            <span class="mini-value" id="srAccounts">–</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Gefunden</span>
+            <span class="mini-value" id="srFound">0</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Eingereiht</span>
+            <span class="mini-value text-ok" id="srEnqueued">0</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Shadow / Dup</span>
+            <span class="mini-value" id="srShadow">0 / 0</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Letzter Lauf</span>
+            <span class="mini-value mini-value-sm" id="srLastRun">–</span>
+          </div>
         </div>
-        <span style="font-size: 0.82rem; color: var(--text-muted);" id="historyCount">0 abgeschlossen</span>
-      </div>
+
+        <div class="row-list" id="srAccountList">
+          <div class="empty-state empty-compact"><div class="empty-sub">Wird geladen…</div></div>
+        </div>
+      </article>
+
+      <article class="panel">
+        <header class="panel-header panel-header-wrap">
+          <div class="panel-title-wrap">
+            <h2 class="panel-title">RSS-Archiv</h2>
+            <span class="badge badge-idle" id="rssBadge">–</span>
+          </div>
+          <div class="panel-actions">
+            <button type="button" class="btn btn-ghost" id="rssRetryBtn" title="Retry-Backoff zurücksetzen (z. B. nach Cookie-Wechsel)">Retries reset</button>
+            <button type="button" class="btn btn-ghost" id="rssBackfillBtn">10 nachholen</button>
+            <button type="button" class="btn btn-primary" id="rssBtn">Jetzt prüfen</button>
+          </div>
+        </header>
+
+        <div class="mini-stats">
+          <div class="mini-stat">
+            <span class="mini-label">Feeds</span>
+            <span class="mini-value" id="rssFeeds">–</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Archiviert</span>
+            <span class="mini-value text-ok" id="rssArchived">0</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Überspr.</span>
+            <span class="mini-value" id="rssSkipped">0</span>
+          </div>
+          <div class="mini-stat" title="Retry, Live-Warteschlange und endgültige Fehler">
+            <span class="mini-label">Wartet / Err</span>
+            <span class="mini-value text-err" id="rssFailed">0</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">Letzter Lauf</span>
+            <span class="mini-value mini-value-sm" id="rssLastRun">–</span>
+          </div>
+        </div>
+
+        <div class="row-list" id="rssFeedList">
+          <div class="empty-state empty-compact"><div class="empty-sub">Wird geladen…</div></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Optional n8n Legacy Triggers -->
+    <section class="panel panel-spaced" id="n8nCard" style="display: none;">
+      <header class="panel-header panel-header-wrap">
+        <div class="panel-title-wrap">
+          <h2 class="panel-title">n8n-Workflows (Legacy)</h2>
+          <span class="badge badge-idle">Übergang</span>
+        </div>
+        <div class="panel-actions" id="n8nButtons"></div>
+      </header>
+      <p class="panel-note">Startet den jeweiligen n8n-Workflow manuell – nur nötig, solange der native Streamrecorder-Poller noch im Shadow-Mode läuft.</p>
+    </section>
+
+    <!-- History Table -->
+    <section class="panel panel-spaced" aria-label="Verlauf">
+      <header class="panel-header">
+        <div class="panel-title-wrap">
+          <h2 class="panel-title">Kürzlich archivierte VODs</h2>
+        </div>
+        <span class="muted-sm" id="historyCount">0 Einträge</span>
+      </header>
       <div class="table-wrap">
-        <table>
+        <table class="data-table">
           <thead>
             <tr>
-              <th>Zeitstempel</th>
+              <th>Zeit</th>
               <th>Streamer</th>
               <th>Titel</th>
-              <th>Dateien / Größe</th>
+              <th>Größe</th>
               <th>Ziel-Topic</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody id="historyTableBody">
             <tr>
-              <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">Noch keine VODs in dieser Session hochgeladen.</td>
+              <td colspan="6" class="table-empty">Noch keine VODs in dieser Session hochgeladen.</td>
             </tr>
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
 
     <!-- Live Logs -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">
-          <span>Live-Log-Konsole</span>
+    <section class="panel" aria-label="Live-Logs">
+      <header class="panel-header panel-header-wrap">
+        <div class="panel-title-wrap">
+          <h2 class="panel-title">Live-Logs</h2>
+          <div class="segmented" role="tablist" aria-label="Log-Level filtern">
+            <button type="button" class="seg-btn is-active" data-level="ALL">Alle</button>
+            <button type="button" class="seg-btn" data-level="INFO">Info</button>
+            <button type="button" class="seg-btn" data-level="WARNING">Warn</button>
+            <button type="button" class="seg-btn" data-level="ERROR">Error</button>
+          </div>
         </div>
-        <span style="font-size: 0.8rem; color: var(--text-muted);">Echtzeit-Meldungen</span>
-      </div>
+        <div class="panel-actions">
+          <label class="toggle-chip">
+            <input type="checkbox" id="autoScrollToggle" checked>
+            <span>Auto-Scroll</span>
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" id="clearLogsBtn">Ansicht leeren</button>
+        </div>
+      </header>
       <div class="logs-console" id="logsConsole">
-        <div style="color: #64748b;">Verbinde mit Live-Log Stream...</div>
+        <div class="log-placeholder">Verbinde mit Live-Log-Stream…</div>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 
-  <script src="/voduploader/static/common.js"></script>
-  <script src="/voduploader/static/dashboard.js"></script>
+  <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/voduploader/static/common.js?v=20261220"></script>
+  <script src="/voduploader/static/dashboard.js?v=20261220"></script>
 </body>
 </html>

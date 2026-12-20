@@ -2207,9 +2207,10 @@ async def handle_topic_alias_delete(request):
 
 
 async def handle_dashboard_page(request):
+    headers = {"Cache-Control": "no-cache, must-revalidate"}
     if get_authed_session(request):
-        return web.Response(text=DASHBOARD_HTML, content_type='text/html')
-    return web.Response(text=LOGIN_HTML, content_type='text/html')
+        return web.Response(text=DASHBOARD_HTML, content_type='text/html', headers=headers)
+    return web.Response(text=LOGIN_HTML, content_type='text/html', headers=headers)
 
 async def handle_auth_request(request):
     token = secrets.token_hex(12)
@@ -2280,6 +2281,7 @@ async def handle_dashboard_status(request):
         "logs": list(state.log_buffer),
         "rss": rss_archiver.status(),
         "streamrecorder": streamrecorder_poller.status(),
+        "channel_username": TELEGRAM_CHANNEL_USERNAME,
         "n8n_workflows": sorted(N8N_WEBHOOKS)
     })
 
@@ -2585,8 +2587,16 @@ async def on_cleanup(app):
         STATE_DB.close()
         logger.info("SQLite StateDB geschlossen.")
 
+@web.middleware
+async def _static_no_cache_middleware(request, handler):
+    response = await handler(request)
+    if request.path.startswith("/voduploader/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 def create_app():
-    app = web.Application()
+    app = web.Application(middlewares=[_static_no_cache_middleware])
     app.router.add_post('/upload', handle_upload)
     app.router.add_get('/jobs/status', handle_job_status)
     app.router.add_get('/voduploader/api/jobs/status', handle_job_status)

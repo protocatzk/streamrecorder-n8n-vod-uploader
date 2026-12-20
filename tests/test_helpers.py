@@ -90,12 +90,14 @@ def install_dependency_stubs() -> None:
                 self.routes.append(("STATIC", prefix, path))
 
         class _FakeApp:
-            def __init__(self):
+            def __init__(self, middlewares=None):
                 self.router = _FakeRouter()
                 self.on_startup = []
                 self.on_cleanup = []
+                self.middlewares = list(middlewares or [])
 
         web_mod.Application = _FakeApp
+        web_mod.middleware = lambda fn: fn
         web_mod.run_app = lambda *a, **kw: None
         web_mod.Request = object
 

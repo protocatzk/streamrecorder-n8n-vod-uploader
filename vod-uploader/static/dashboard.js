@@ -1,64 +1,115 @@
 let sseSource = null;
+let lastLogs = [];
+let lastLogsSignature = '';
+let logLevelFilter = 'ALL';
+let clearedLogCount = 0;
+let channelUsername = '';
+let n8nButtonsRendered = false;
+
+const N8N_LABELS = {
+  karbfenchieff: 'Karbfen',
+  karpfenchieff: 'Karpfen',
+  ripperchieff: 'Ripper',
+};
+
+function showToast(message, kind = 'ok', durationMs = 3800) {
+  const stack = document.getElementById('toastStack');
+  if (!stack) return;
+  const el = document.createElement('div');
+  el.className = `toast toast-${kind}`;
+  const icon = kind === 'ok' ? '✓' : (kind === 'warn' ? '!' : '✕');
+  el.innerHTML = `<span style="font-weight:700;">${icon}</span><span>${escapeHtml(message)}</span>`;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.2s';
+    setTimeout(() => el.remove(), 220);
+  }, durationMs);
+}
+
+function setConnectionState(state, label) {
+  const dot = document.getElementById('connDot');
+  const text = document.getElementById('connLabel');
+  if (dot) dot.className = `conn-dot conn-${state}`;
+  if (text) text.innerText = label;
+}
+
+function formatTs(ts) {
+  if (!ts) return '–';
+  const d = new Date(ts * 1000);
+  return d.toLocaleString('de-DE', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function renderActiveJob(job) {
   const container = document.getElementById('activeJobContainer');
   const badge = document.getElementById('activeBadge');
+  const hint = document.getElementById('activeSummaryHint');
 
   if (!job) {
     badge.className = 'badge badge-idle';
     badge.innerText = 'IDLE';
+    if (hint) hint.innerText = 'Bereit für neue Jobs';
     container.innerHTML = `
       <div class="empty-state">
-        <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
-        <div>Aktuell kein aktiver Upload in Bearbeitung.</div>
-        <div style="font-size: 0.8rem; margin-top: 0.25rem;">Der Bot wartet auf neue Aufnahmen.</div>
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3a1 1 0 011 1v9.59l2.3-2.3a1 1 0 111.4 1.42l-4 4a1 1 0 01-1.4 0l-4-4a1 1 0 111.4-1.42l2.3 2.3V4a1 1 0 011-1zM5 18a1 1 0 011 1v1h12v-1a1 1 0 112 0v2a1 1 0 01-1 1H5a1 1 0 01-1-1v-2a1 1 0 011-1z"/></svg>
+        </div>
+        <div class="empty-title">Gerade kein aktiver Upload</div>
+        <div class="empty-sub">Neue Jobs aus Streamrecorder, RSS oder API erscheinen hier in Echtzeit.</div>
       </div>
     `;
     return;
   }
 
   badge.className = 'badge badge-live';
-  badge.innerText = 'AKTIV';
+  badge.innerText = job.stage === 'cancelling' ? 'ABBRUCH' : 'AKTIV';
+  const pct = Math.max(0, Math.min(100, Number(job.pct) || 0));
+  if (hint) hint.innerText = `${job.streamer || 'Job'} · ${pct}%`;
 
   const streamerInitial = (job.streamer || '?').charAt(0).toUpperCase();
-  const pct = job.pct || 0;
   const doneMb = Math.round((job.bytes_done || 0) / (1024 * 1024));
   const totalMb = Math.round((job.bytes_total || 0) / (1024 * 1024));
   const speed = job.speed_mbps ? `${job.speed_mbps.toFixed(1)} MB/s` : '';
   const eta = job.eta_seconds ? `${Math.round(job.eta_seconds)}s Rest` : '';
+  const partInfo = job.total_parts > 1 ? `Teil ${job.current_part}/${job.total_parts}` : '';
 
   container.innerHTML = `
     <div class="active-job">
       <div class="job-meta">
-        <div class="streamer-avatar">${streamerInitial}</div>
+        <div class="streamer-avatar">${escapeHtml(streamerInitial)}</div>
         <div class="job-details">
           <h3>${escapeHtml(job.streamer || 'Unbekannt')}</h3>
-          <div class="sub">
-            <span>📌 ${escapeHtml(job.title || 'Kein Titel')}</span>
-            <span>•</span>
-            <span>ID: <code>${escapeHtml(job.job_id || '')}</code></span>
+          <div class="job-sub">
+            <span>${escapeHtml(job.title || 'Kein Titel')}</span>
+            <code>${escapeHtml(job.job_id || '')}</code>
+            ${job.source ? `<span class="status-row-tag">${escapeHtml(job.source)}</span>` : ''}
           </div>
         </div>
       </div>
 
-      <div class="progress-section">
+      <div class="progress-box">
         <div class="progress-header">
-          <span class="progress-stage">${escapeHtml(job.stage_label || 'In Bearbeitung...')}</span>
+          <span class="progress-stage">${escapeHtml(job.stage_label || 'In Bearbeitung…')}</span>
           <span class="progress-pct">${pct}%</span>
         </div>
         <div class="bar-bg">
           <div class="bar-fill" style="width: ${pct}%"></div>
         </div>
         <div class="progress-footer">
-          <span>${doneMb} / ${totalMb > 0 ? totalMb + ' MB' : '...'}</span>
-          <span>${[speed, eta].filter(Boolean).join(' • ')}</span>
+          <span>${doneMb} / ${totalMb > 0 ? totalMb + ' MB' : '…'}${partInfo ? ' · ' + partInfo : ''}</span>
+          <span>${[speed, eta].filter(Boolean).join(' · ') || 'läuft…'}</span>
         </div>
       </div>
 
       <div class="job-actions">
         ${job.stage === 'cancelling'
-          ? '<button class="btn-cancel" disabled>Abbruch läuft…</button>'
-          : `<button class="btn-cancel" onclick="cancelJob('${escapeHtml(job.key || '')}', this)">Job abbrechen</button>`}
+          ? '<button type="button" class="btn btn-danger" disabled>Abbruch läuft…</button>'
+          : `<button type="button" class="btn btn-danger" data-cancel-key="${escapeHtml(job.key || '')}">Job abbrechen</button>`}
       </div>
     </div>
   `;
@@ -67,22 +118,23 @@ function renderActiveJob(job) {
 function renderQueue(queue) {
   const list = document.getElementById('queueList');
   const badge = document.getElementById('queueBadge');
-  badge.innerText = `${queue.length} wartend`;
+  const safeQueue = Array.isArray(queue) ? queue : [];
+  badge.innerText = `${safeQueue.length} wartend`;
 
-  if (!queue || queue.length === 0) {
-    list.innerHTML = '<div class="empty-state" style="padding: 1.5rem;">Keine wartenden VODs.</div>';
+  if (safeQueue.length === 0) {
+    list.innerHTML = '<div class="empty-state empty-compact"><div class="empty-sub">Keine wartenden VODs.</div></div>';
     return;
   }
 
-  list.innerHTML = queue.map((item, idx) => `
+  list.innerHTML = safeQueue.map((item, idx) => `
     <div class="queue-item">
-      <div class="left">
-        <div class="streamer-name">${escapeHtml(item.streamer || 'Unbekannt')}</div>
-        <div class="queued-title">${escapeHtml(item.title || 'Kein Titel')}</div>
+      <div class="queue-item-left">
+        <div class="queue-name">${escapeHtml(item.streamer || 'Unbekannt')}</div>
+        <div class="queue-title">${escapeHtml(item.title || 'Kein Titel')}</div>
       </div>
-      <div class="queue-right">
-        <div class="queue-pos">#${idx + 1}</div>
-        <button class="btn-cancel btn-cancel-sm" title="Job abbrechen" onclick="cancelJob('${escapeHtml(item.key || '')}', this)">✕</button>
+      <div class="queue-item-right">
+        <span class="queue-pos">#${idx + 1}</span>
+        <button type="button" class="btn btn-danger btn-sm" title="Job abbrechen" data-cancel-key="${escapeHtml(item.key || '')}">✕</button>
       </div>
     </div>
   `).join('');
@@ -96,83 +148,109 @@ async function cancelJob(key, btn) {
   const original = btn ? btn.innerText : '';
   if (btn) {
     btn.disabled = true;
-    btn.innerText = '...';
+    btn.innerText = '…';
   }
   try {
     const res = await fetch('/voduploader/api/jobs/cancel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: key })
+      body: JSON.stringify({ key }),
     });
+    if (res.status === 401) {
+      window.location.href = '/voduploader';
+      return;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    showToast('Abbruch angefordert.', 'warn');
+    setTimeout(refreshStatus, 500);
   } catch (e) {
     if (btn) {
       btn.disabled = false;
       btn.innerText = original;
     }
-    alert('Abbruch fehlgeschlagen. Bitte Log prüfen.');
+    showToast(`Abbruch fehlgeschlagen (${e.message}).`, 'err');
   }
+}
+
+function buildTopicUrl(topicId) {
+  if (channelUsername) {
+    return `https://t.me/${encodeURIComponent(channelUsername)}/${encodeURIComponent(topicId)}`;
+  }
+  return `https://t.me/RippersArchiv/${encodeURIComponent(topicId)}`;
 }
 
 function renderHistory(history) {
   const tbody = document.getElementById('historyTableBody');
   const count = document.getElementById('historyCount');
-  count.innerText = `${history.length} Einträge`;
+  const hint = document.getElementById('historySummaryHint');
+  const rows = Array.isArray(history) ? history : [];
 
-  if (!history || history.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">Noch keine VODs in dieser Session hochgeladen.</td></tr>';
+  count.innerText = `${rows.length} Einträge`;
+  if (hint) hint.innerText = `${rows.length} in dieser Session`;
+
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">Noch keine VODs in dieser Session hochgeladen.</td></tr>';
     return;
   }
 
-  tbody.innerHTML = history.map(item => {
-    const isSuccess = item.status === 'success';
-    const isCancelled = item.status === 'cancelled';
-    const statusBadge = isSuccess 
-      ? '<span style="color: var(--emerald); font-weight: 600;">✓ Fertig</span>'
-      : isCancelled
-        ? '<span style="color: #f59e0b; font-weight: 600;">⊘ Abgebrochen</span>'
-        : '<span style="color: var(--rose); font-weight: 600;">✗ Fehler</span>';
+  tbody.innerHTML = rows.map(item => {
+    let statusBadge = '<span class="status-pill status-pill-err">✗ Fehler</span>';
+    if (item.status === 'success') statusBadge = '<span class="status-pill status-pill-ok">✓ Fertig</span>';
+    else if (item.status === 'cancelled') statusBadge = '<span class="status-pill status-pill-warn">⊘ Abgebrochen</span>';
 
     const topicCell = item.topic_id
-      ? `<a class="topic-link" href="https://t.me/RippersArchiv/${item.topic_id}" target="_blank">💬 ${escapeHtml(item.topic_name || ('Topic #' + item.topic_id))}</a>`
-      : '<span style="color: var(--text-muted);">-</span>';
+      ? `<a class="topic-link" href="${buildTopicUrl(item.topic_id)}" target="_blank" rel="noopener">${escapeHtml(item.topic_name || ('Topic #' + item.topic_id))}</a>`
+      : '<span class="muted-sm">–</span>';
 
     return `
       <tr>
-        <td style="color: var(--text-muted);">${escapeHtml(item.finished_at || '')}</td>
-        <td style="font-weight: 600; color: #f1f5f9;">${escapeHtml(item.streamer || '')}</td>
-        <td>${escapeHtml(item.title || '')}</td>
-        <td>${item.parts || 1} Teil(e) (${item.total_size_mb || '?'} MB)</td>
-        <td>${topicCell}</td>
-        <td>${statusBadge}</td>
+        <td data-label="Zeit" class="muted-sm">${escapeHtml(item.finished_at || '')}</td>
+        <td data-label="Streamer" style="font-weight:600;color:var(--text);">${escapeHtml(item.streamer || '')}</td>
+        <td data-label="Titel">${escapeHtml(item.title || '')}</td>
+        <td data-label="Größe" class="muted-sm">${item.parts || 1}× · ${item.total_size_mb || '?'} MB</td>
+        <td data-label="Ziel-Topic">${topicCell}</td>
+        <td data-label="Status">${statusBadge}</td>
       </tr>
     `;
   }).join('');
 }
 
 function renderLogs(logs) {
-  const consoleEl = document.getElementById('logsConsole');
-  if (!logs || logs.length === 0) return;
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const sig = `${safeLogs.length}:${safeLogs.length ? safeLogs[safeLogs.length - 1].time + safeLogs[safeLogs.length - 1].message : ''}:${logLevelFilter}:${clearedLogCount}`;
+  if (sig === lastLogsSignature) return;
+  lastLogs = safeLogs;
+  lastLogsSignature = sig;
 
-  consoleEl.innerHTML = logs.map(line => {
+  const consoleEl = document.getElementById('logsConsole');
+  const autoScroll = document.getElementById('autoScrollToggle')?.checked ?? true;
+  const visible = safeLogs.slice(clearedLogCount).filter(line => {
+    if (logLevelFilter === 'ALL') return true;
+    return (line.level || 'INFO').toUpperCase() === logLevelFilter;
+  });
+
+  if (visible.length === 0) {
+    consoleEl.innerHTML = '<div class="log-placeholder">Keine Log-Einträge für diesen Filter.</div>';
+    return;
+  }
+
+  consoleEl.innerHTML = visible.map(line => {
+    const level = (line.level || 'INFO').toUpperCase();
     let lvlClass = 'log-info';
-    if (line.level === 'WARNING') lvlClass = 'log-warning';
-    if (line.level === 'ERROR') lvlClass = 'log-error';
+    if (level === 'WARNING') lvlClass = 'log-warning';
+    if (level === 'ERROR') lvlClass = 'log-error';
     return `
       <div class="log-line">
         <span class="log-time">${escapeHtml(line.time || '')}</span>
-        <span class="${lvlClass}">[${escapeHtml(line.level || 'INFO')}]</span>
+        <span class="log-lvl ${lvlClass}">${escapeHtml(level)}</span>
         <span>${escapeHtml(line.message || '')}</span>
       </div>
     `;
   }).join('');
-  consoleEl.scrollTop = consoleEl.scrollHeight;
-}
 
-function formatTs(ts) {
-  if (!ts) return '-';
-  const d = new Date(ts * 1000);
-  return d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (autoScroll) {
+    consoleEl.scrollTop = consoleEl.scrollHeight;
+  }
 }
 
 function renderRss(rss) {
@@ -194,11 +272,11 @@ function renderRss(rss) {
     badge.className = 'badge badge-idle';
     badge.innerText = 'AUS';
   } else if (notube.cookies_file && notube.cookies_exists === false) {
-    badge.className = 'badge badge-live';
-    badge.innerText = 'NOTUBE COOKIE FEHLT';
+    badge.className = 'badge badge-err';
+    badge.innerText = 'COOKIE FEHLT';
     badge.title = notube.cookies_file;
   } else if (rss.blocked_until && rss.blocked_until > Date.now() / 1000) {
-    badge.className = 'badge badge-live';
+    badge.className = 'badge badge-warn';
     badge.innerText = 'PAUSE';
     badge.title = 'notube/YouTube-Pause aktiv – Cookies bzw. Limit prüfen';
   } else if (rss.running) {
@@ -206,160 +284,58 @@ function renderRss(rss) {
     badge.innerText = rss.processing ? 'VERARBEITET' : 'LÄUFT';
     badge.title = notubeFormat;
   } else if (rss.last_error) {
-    badge.className = 'badge badge-idle';
+    badge.className = 'badge badge-err';
     badge.innerText = 'FEHLER';
     badge.title = rss.last_error;
   } else if (notube.plus) {
-    badge.className = 'badge badge-idle';
-    badge.innerText = 'NOTUBE PLUS';
+    badge.className = 'badge badge-ok';
+    badge.innerText = 'PLUS';
     badge.title = notubeFormat || 'Plus-Session aktiv';
   } else {
     badge.className = 'badge badge-idle';
-    badge.innerText = 'NOTUBE FREE';
+    badge.innerText = 'FREE';
     badge.title = notube.last_error || notubeFormat || 'Kein Plus-Abo erkannt';
   }
 
   const list = document.getElementById('rssFeedList');
   if (!feeds.length) {
-    list.innerHTML = '<div class="empty-state" style="padding: 1rem;">Keine RSS-Feeds geladen – bitte RSS_FEED_URLS bzw. OPML-Quelle prüfen.</div>';
+    list.innerHTML = '<div class="empty-state empty-compact"><div class="empty-sub">Keine RSS-Feeds geladen.</div></div>';
     return;
   }
 
   list.innerHTML = feeds.map(feed => {
-    const dot = feed.error ? 'rss-dot-error' : (feed.last_check ? 'rss-dot-ok' : 'rss-dot-idle');
+    const dot = feed.error ? 'status-dot-err' : (feed.last_check ? 'status-dot-ok' : 'status-dot-idle');
     const info = feed.error
       ? escapeHtml(feed.error)
-      : `${feed.items || 0} Items${feed.last_check ? ' • ' + formatTs(feed.last_check) : ''}`;
+      : `${feed.items || 0} Items${feed.last_check ? ' · ' + formatTs(feed.last_check) : ''}`;
     return `
-      <div class="rss-feed-row">
-        <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
-          <span class="rss-dot ${dot}"></span>
-          <span style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(feed.title)}</span>
-          ${feed.bundle ? '<span style="font-size: 0.7rem; color: var(--text-muted);">BUNDLE</span>' : ''}
+      <div class="status-row">
+        <div class="status-row-left">
+          <span class="status-dot ${dot}"></span>
+          <span class="status-row-name">${escapeHtml(feed.title)}</span>
+          ${feed.bundle ? '<span class="status-row-tag">Bundle</span>' : ''}
         </div>
-        <span style="color: var(--text-muted); font-size: 0.78rem; text-align: right;">${info}</span>
+        <span class="status-row-meta" title="${info}">${info}</span>
       </div>
     `;
   }).join('');
-}
-
-async function triggerRss() {
-  const btn = document.getElementById('rssBtn');
-  btn.disabled = true;
-  btn.innerText = 'Startet...';
-  let label = 'Jetzt prüfen';
-  try {
-    const res = await fetch('/voduploader/rss/check', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) label = 'Gestartet';
-    else if (data.status === 'busy') label = 'Läuft bereits';
-    else label = 'Nicht verfügbar';
-  } catch (e) {
-    label = 'Fehler';
-  }
-  btn.innerText = label;
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.innerText = 'Jetzt prüfen';
-  }, 4000);
-}
-
-async function triggerRssBackfill() {
-  const btn = document.getElementById('rssBackfillBtn');
-  btn.disabled = true;
-  btn.innerText = 'Startet...';
-  let label = '10 nachholen';
-  try {
-    const res = await fetch('/voduploader/rss/backfill?limit=10', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) label = 'Gestartet';
-    else if (data.status === 'busy') label = 'Läuft bereits';
-    else label = 'Nicht verfügbar';
-  } catch (e) {
-    label = 'Fehler';
-  }
-  btn.innerText = label;
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.innerText = '10 nachholen';
-  }, 4000);
-}
-
-async function resetRssRetries() {
-  const btn = document.getElementById('rssRetryBtn');
-  btn.disabled = true;
-  btn.innerText = 'Setze zurück...';
-  let label = 'Retries zurücksetzen';
-  try {
-    const res = await fetch('/voduploader/api/rss/retry', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) label = `${data.reset || 0} zurückgesetzt`;
-    else if (res.status === 401) label = 'Login abgelaufen';
-    else label = 'Fehler';
-  } catch (e) {
-    label = 'Fehler';
-  }
-  btn.innerText = label;
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.innerText = 'Retries zurücksetzen';
-  }, 5000);
-}
-
-const N8N_LABELS = {
-  karbfenchieff: 'Karbfen',
-  karpfenchieff: 'Karpfen',
-  ripperchieff: 'Ripper'
-};
-let n8nButtonsRendered = false;
-
-function renderN8nButtons(names) {
-  if (n8nButtonsRendered || !Array.isArray(names) || names.length === 0) return;
-  const box = document.getElementById('n8nButtons');
-  if (!box) return;
-  box.innerHTML = names.map(function(name) {
-    const label = N8N_LABELS[name] || name;
-    return `<button class="btn-logout" id="n8nBtn_${escapeHtml(name)}" title="n8n-Workflow ${escapeHtml(label)} starten" onclick="triggerN8n('${escapeHtml(name)}', this)">${escapeHtml(label)}</button>`;
-  }).join('');
-  const card = document.getElementById('n8nCard');
-  if (card) card.style.display = 'block';
-  n8nButtonsRendered = true;
-}
-
-async function triggerN8n(name, btn) {
-  const original = btn.innerText;
-  btn.disabled = true;
-  btn.innerText = 'Startet...';
-  let label = 'Gestartet';
-  try {
-    const res = await fetch(`/voduploader/n8n/run?name=${encodeURIComponent(name)}`, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) label = 'Gestartet';
-    else if (res.status === 429) label = 'Zu schnell';
-    else if (res.status === 401) label = 'Login';
-    else if (data.status === 'disabled') label = 'Nicht verfügbar';
-    else label = 'Fehler';
-  } catch (e) {
-    label = 'Fehler';
-  }
-  btn.innerText = label;
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.innerText = original;
-  }, 4000);
 }
 
 function renderStreamrecorder(sr) {
   if (!sr) return;
   const accounts = sr.accounts || [];
   const totals = sr.totals || {};
-  document.getElementById('srAccounts').innerText = accounts.length || '0';
+
+  document.getElementById('srAccounts').innerText = accounts.length;
   document.getElementById('srFound').innerText = totals.found || 0;
   document.getElementById('srEnqueued').innerText = totals.enqueued || 0;
   document.getElementById('srShadow').innerText = `${totals.shadow || 0} / ${totals.duplicates || 0}`;
-  document.getElementById('srLastRun').innerText = sr.last_poll_finished ? formatTs(sr.last_poll_finished) : '-';
+  document.getElementById('srLastRun').innerText = formatTs(sr.last_poll_finished);
 
   const badge = document.getElementById('srBadge');
+  const btn = document.getElementById('srBtn');
+  if (btn) btn.title = sr.enabled ? 'Streamrecorder-Poller sofort starten' : 'STREAMRECORDER_ENABLED ist false';
+
   if (!sr.enabled) {
     badge.className = 'badge badge-idle';
     badge.innerText = 'AUS';
@@ -367,107 +343,266 @@ function renderStreamrecorder(sr) {
     badge.className = 'badge badge-live';
     badge.innerText = sr.shadow_mode ? 'SHADOW LÄUFT' : 'LÄUFT';
   } else if (sr.last_error) {
-    badge.className = 'badge badge-live';
+    badge.className = 'badge badge-err';
     badge.innerText = 'FEHLER';
     badge.title = sr.last_error;
   } else if (sr.shadow_mode) {
-    badge.className = 'badge badge-idle';
+    badge.className = 'badge badge-warn';
     badge.innerText = 'SHADOW-MODE';
     badge.title = 'Loggt nur gefundene Videos – keine doppelten Uploads mit n8n.';
   } else {
-    badge.className = 'badge badge-idle';
+    badge.className = 'badge badge-ok';
     badge.innerText = 'AKTIV';
   }
 
   const list = document.getElementById('srAccountList');
   if (!accounts.length) {
-    list.innerHTML = '<div class="empty-state" style="padding: 1rem;">Keine Streamrecorder-Accounts konfiguriert.</div>';
+    list.innerHTML = '<div class="empty-state empty-compact"><div class="empty-sub">Keine Streamrecorder-Accounts konfiguriert.</div></div>';
     return;
   }
+
   list.innerHTML = accounts.map(acc => {
-    const dot = acc.ok === false ? 'rss-dot-error' : (acc.ok === true ? 'rss-dot-ok' : 'rss-dot-idle');
+    const dot = acc.ok === false ? 'status-dot-err' : (acc.ok === true ? 'status-dot-ok' : 'status-dot-idle');
     const info = acc.error
       ? escapeHtml(acc.error)
-      : `${acc.targets || 0} Targets${acc.checked_at ? ' • ' + formatTs(acc.checked_at) : ''}`;
+      : `${acc.targets || 0} Targets${acc.checked_at ? ' · ' + formatTs(acc.checked_at) : ''}`;
     return `
-      <div class="rss-feed-row">
-        <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
-          <span class="rss-dot ${dot}"></span>
-          <span style="font-weight: 600;">${escapeHtml(acc.account)}</span>
+      <div class="status-row">
+        <div class="status-row-left">
+          <span class="status-dot ${dot}"></span>
+          <span class="status-row-name">${escapeHtml(acc.account)}</span>
         </div>
-        <span style="color: var(--text-muted); font-size: 0.78rem; text-align: right;">${info}</span>
+        <span class="status-row-meta" title="${info}">${info}</span>
       </div>
     `;
   }).join('');
 }
 
-async function triggerStreamrecorder() {
-  const btn = document.getElementById('srBtn');
-  btn.disabled = true;
-  btn.innerText = 'Startet...';
-  let label = 'Jetzt prüfen';
-  try {
-    const res = await fetch('/voduploader/api/streamrecorder/check', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) label = 'Gestartet';
-    else if (data.status === 'busy') label = 'Läuft bereits';
-    else label = 'Deaktiviert';
-  } catch (e) {
-    label = 'Fehler';
+function updatePollerSummary(data) {
+  const el = document.getElementById('pollerSummaryHint');
+  if (!el) return;
+  const parts = [];
+  if (data.streamrecorder?.enabled) {
+    parts.push(data.streamrecorder.shadow_mode ? 'SR Shadow' : 'SR aktiv');
+  } else {
+    parts.push('SR aus');
   }
-  btn.innerText = label;
-  setTimeout(() => {
-    btn.disabled = false;
-    btn.innerText = 'Jetzt prüfen';
-  }, 4000);
+  if (data.rss?.enabled) parts.push('RSS aktiv');
+  else parts.push('RSS aus');
+  el.innerText = parts.join(' · ');
+}
+
+function renderN8nButtons(names) {
+  if (n8nButtonsRendered || !Array.isArray(names) || names.length === 0) return;
+  const box = document.getElementById('n8nButtons');
+  if (!box) return;
+  box.innerHTML = names.map(name => {
+    const label = N8N_LABELS[name] || name;
+    return `<button type="button" class="btn btn-ghost" data-n8n-name="${escapeHtml(name)}">${escapeHtml(label)}</button>`;
+  }).join('');
+  const card = document.getElementById('n8nCard');
+  if (card) card.style.display = 'block';
+  n8nButtonsRendered = true;
+}
+
+async function runActionButton(btn, url, options, messages) {
+  if (!btn) return;
+  const original = btn.innerText;
+  btn.disabled = true;
+  btn.innerText = 'Startet…';
+  try {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      showToast('Session abgelaufen – bitte neu anmelden.', 'err');
+      setTimeout(() => { window.location.href = '/voduploader'; }, 900);
+      return;
+    }
+    if (res.ok) {
+      showToast(messages.ok(data), 'ok');
+      setTimeout(refreshStatus, 500);
+    } else if (res.status === 409 || data.status === 'busy') {
+      showToast(messages.busy || 'Läuft bereits.', 'warn');
+    } else if (res.status === 429) {
+      showToast('Bitte kurz warten (Cooldown aktiv).', 'warn');
+    } else if (res.status === 503 || data.status === 'disabled') {
+      showToast(messages.disabled || 'Funktion ist deaktiviert.', 'warn');
+    } else {
+      showToast(data.error || `Fehler (HTTP ${res.status})`, 'err');
+    }
+  } catch (e) {
+    console.error('Action failed:', url, e);
+    showToast(`Verbindungsfehler (${e.message}).`, 'err');
+  } finally {
+    setTimeout(() => {
+      btn.disabled = false;
+      btn.innerText = original;
+    }, 1200);
+  }
+}
+
+function triggerRss() {
+  return runActionButton(
+    document.getElementById('rssBtn'),
+    '/voduploader/rss/check',
+    { method: 'POST' },
+    {
+      ok: () => 'RSS-Prüfung gestartet.',
+      busy: 'RSS-Prüfung läuft bereits.',
+      disabled: 'RSS-Archiv ist deaktiviert (RSS_ENABLED=false).',
+    }
+  );
+}
+
+function triggerRssBackfill() {
+  return runActionButton(
+    document.getElementById('rssBackfillBtn'),
+    '/voduploader/rss/backfill?limit=10',
+    { method: 'POST' },
+    {
+      ok: () => 'RSS-Backfill (10 Items) gestartet.',
+      busy: 'RSS-Prüfung läuft bereits.',
+      disabled: 'RSS-Archiv ist deaktiviert.',
+    }
+  );
+}
+
+function resetRssRetries() {
+  return runActionButton(
+    document.getElementById('rssRetryBtn'),
+    '/voduploader/api/rss/retry',
+    { method: 'POST' },
+    {
+      ok: d => `${d.reset || 0} Retry-Einträge zurückgesetzt.`,
+      disabled: 'RSS-Archiv ist deaktiviert.',
+    }
+  );
+}
+
+function triggerStreamrecorder() {
+  return runActionButton(
+    document.getElementById('srBtn'),
+    '/voduploader/api/streamrecorder/check',
+    { method: 'POST' },
+    {
+      ok: () => 'Streamrecorder-Poller gestartet.',
+      busy: 'Streamrecorder-Poller läuft bereits.',
+      disabled: 'Streamrecorder-Poller ist deaktiviert (STREAMRECORDER_ENABLED=false).',
+    }
+  );
+}
+
+function triggerN8n(name, btn) {
+  return runActionButton(
+    btn,
+    `/voduploader/n8n/run?name=${encodeURIComponent(name)}`,
+    { method: 'POST' },
+    {
+      ok: () => `n8n-Workflow „${N8N_LABELS[name] || name}“ gestartet.`,
+      disabled: 'n8n-Webhooks sind nicht konfiguriert.',
+    }
+  );
+}
+
+function applyDashboardData(data) {
+  if (!data || typeof data !== 'object') return;
+  if (data.channel_username) channelUsername = data.channel_username;
+  if (data.user) document.getElementById('userName').innerText = data.user;
+  if (data.queue_count !== undefined) document.getElementById('queueCount').innerText = `${data.queue_count} Jobs`;
+  if (data.topic_count !== undefined) document.getElementById('topicCount').innerText = `${data.topic_count}`;
+  if (data.active_job !== undefined) renderActiveJob(data.active_job);
+  if (data.queue !== undefined) renderQueue(data.queue);
+  if (data.history !== undefined) renderHistory(data.history);
+  if (data.logs !== undefined) renderLogs(data.logs);
+  if (data.rss !== undefined) renderRss(data.rss);
+  if (data.streamrecorder !== undefined) renderStreamrecorder(data.streamrecorder);
+  if (data.n8n_workflows !== undefined) renderN8nButtons(data.n8n_workflows);
+  updatePollerSummary(data);
+}
+
+async function refreshStatus() {
+  try {
+    const res = await fetch('/voduploader/api/status', { cache: 'no-store' });
+    if (res.status === 401) {
+      window.location.href = '/voduploader';
+      return;
+    }
+    if (!res.ok) return;
+    const data = await res.json();
+    applyDashboardData(data);
+  } catch (e) {
+    console.warn('Status-Refresh fehlgeschlagen:', e);
+  }
 }
 
 function connectSSE() {
   if (sseSource) sseSource.close();
+  setConnectionState('connecting', 'Verbindet…');
   sseSource = new EventSource('/voduploader/api/events');
+
+  sseSource.onopen = function() {
+    setConnectionState('live', 'Live');
+  };
 
   sseSource.onmessage = function(e) {
     try {
-      const data = JSON.parse(e.data);
-      if (data.user) document.getElementById('userName').innerText = data.user;
-      if (data.queue_count !== undefined) document.getElementById('queueCount').innerText = `${data.queue_count} Jobs`;
-      if (data.topic_count !== undefined) document.getElementById('topicCount').innerText = `${data.topic_count} Topics`;
-      if (data.active_job !== undefined) renderActiveJob(data.active_job);
-      if (data.queue !== undefined) renderQueue(data.queue);
-      if (data.history !== undefined) renderHistory(data.history);
-      if (data.logs !== undefined) renderLogs(data.logs);
-      if (data.rss !== undefined) renderRss(data.rss);
-      if (data.streamrecorder !== undefined) renderStreamrecorder(data.streamrecorder);
-      if (data.n8n_workflows !== undefined) renderN8nButtons(data.n8n_workflows);
+      setConnectionState('live', 'Live');
+      applyDashboardData(JSON.parse(e.data));
     } catch (err) {}
   };
 
   sseSource.onerror = function() {
+    setConnectionState('offline', 'Neuverbindung…');
     sseSource.close();
     setTimeout(connectSSE, 3000);
   };
 }
 
-async function initialFetch() {
-  try {
-    const res = await fetch('/voduploader/api/status');
-    if (res.status === 401) {
-      window.location.href = '/voduploader';
+function bindEvents() {
+  document.getElementById('logoutBtn')?.addEventListener('click', () => logout());
+  document.getElementById('srBtn')?.addEventListener('click', triggerStreamrecorder);
+  document.getElementById('rssBtn')?.addEventListener('click', triggerRss);
+  document.getElementById('rssBackfillBtn')?.addEventListener('click', triggerRssBackfill);
+  document.getElementById('rssRetryBtn')?.addEventListener('click', resetRssRetries);
+
+  document.getElementById('clearLogsBtn')?.addEventListener('click', () => {
+    clearedLogCount = lastLogs.length;
+    lastLogsSignature = '';
+    renderLogs(lastLogs);
+  });
+
+  document.querySelectorAll('.seg-btn[data-level]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.seg-btn[data-level]').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      logLevelFilter = btn.dataset.level || 'ALL';
+      lastLogsSignature = '';
+      renderLogs(lastLogs);
+    });
+  });
+
+  // Delegierte Klicks für dynamisch gerenderte Cancel- & n8n-Buttons
+  document.addEventListener('click', e => {
+    const cancelBtn = e.target.closest('[data-cancel-key]');
+    if (cancelBtn) {
+      cancelJob(cancelBtn.dataset.cancelKey, cancelBtn);
       return;
     }
-    const data = await res.json();
-    if (data.user) document.getElementById('userName').innerText = data.user;
-    if (data.queue_count !== undefined) document.getElementById('queueCount').innerText = `${data.queue_count} Jobs`;
-    if (data.topic_count !== undefined) document.getElementById('topicCount').innerText = `${data.topic_count} Topics`;
-    renderActiveJob(data.active_job);
-    renderQueue(data.queue);
-    renderHistory(data.history);
-    renderLogs(data.logs);
-    if (data.rss !== undefined) renderRss(data.rss);
-    if (data.streamrecorder !== undefined) renderStreamrecorder(data.streamrecorder);
-    if (data.n8n_workflows !== undefined) renderN8nButtons(data.n8n_workflows);
-  } catch (e) {}
+    const n8nBtn = e.target.closest('[data-n8n-name]');
+    if (n8nBtn) {
+      triggerN8n(n8nBtn.dataset.n8nName, n8nBtn);
+    }
+  });
 }
 
-initialFetch();
+// Globale Referenzen für Abwärtskompatibilität mit älteren Inline-Handlern
+window.triggerStreamrecorder = triggerStreamrecorder;
+window.triggerRss = triggerRss;
+window.triggerRssBackfill = triggerRssBackfill;
+window.resetRssRetries = resetRssRetries;
+window.cancelJob = cancelJob;
+window.triggerN8n = triggerN8n;
+
+bindEvents();
+refreshStatus();
 connectSSE();
