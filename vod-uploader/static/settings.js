@@ -2,6 +2,9 @@
 
 let settingsPayload = { sections: [], settings: [], values: {}, runtime: {} };
 let draftValues = {};
+let cookiesPayload = { accounts: [], writable: true };
+let cookieModalMode = 'update'; // 'update' | 'add'
+let cookieModalAccount = '';
 let toastTimer = null;
 
 function showToast(message, type) {
@@ -130,6 +133,16 @@ function renderSectionActions(sectionId) {
       </div>
     `;
   }
+  if (sectionId === 'disk_guard') {
+    const d = rt.disk;
+    if (!d) return '';
+    const statusText = `${Number(d.free_gb || 0).toFixed(1)} GiB frei / ${Number(d.total_gb || 0).toFixed(1)} GiB gesamt (${d.used_pct}% belegt)`;
+    return `
+      <div class="section-actions">
+        <span class="section-status-text">${escapeHtml(statusText)}</span>
+      </div>
+    `;
+  }
   return '';
 }
 
@@ -161,9 +174,11 @@ function renderSettings() {
   const settings = settingsPayload.settings || [];
 
   if (nav) {
-    nav.innerHTML = sections.map(sec =>
-      `<a class="section-pill" href="#sec-${escapeHtml(sec.id)}">${escapeHtml(sec.title)}</a>`
-    ).join('');
+    nav.innerHTML =
+      '<a class="section-pill" href="#sec-cookies">Cookies &amp; Accounts</a>' +
+      sections.map(sec =>
+        `<a class="section-pill" href="#sec-${escapeHtml(sec.id)}">${escapeHtml(sec.title)}</a>`
+      ).join('');
   }
 
   if (!form) return;
@@ -370,6 +385,209 @@ async function sendDigestNow() {
   }
 }
 
+function renderCookies() {
+  const list = document.getElementById('cookieList');
+  const writablePill = document.getElementById('cookiesWritablePill');
+  if (writablePill) {
+    if (cookiesPayload.writable) {
+      writablePill.innerText = 'Mount: beschreibbar';
+      writablePill.className = 'muted-pill pill-ok';
+    } else {
+      writablePill.innerText = 'Mount: read-only!';
+      writablePill.className = 'muted-pill pill-warn';
+    }
+  }
+  if (!list) return;
+  const accounts = cookiesPayload.accounts || [];
+  if (!accounts.length) {
+    list.innerHTML = '<div class="empty-state empty-compact"><div class="empty-sub">Keine Accounts konfiguriert.</div></div>';
+    return;
+  }
+
+  list.innerHTML = accounts.map(acc => {
+    const lightClass = acc.light === 'green' ? 'light-green' : (acc.light === 'red' ? 'light-red' : 'light-yellow');
+    const metaParts = [acc.filename || ''];
+    if (acc.exists) {
+      metaParts.push(`${acc.matching_domain_count || 0}/${acc.cookie_count || 0} Cookies`);
+      if (acc.age_human && acc.age_human !== '–') metaParts.push(acc.age_human);
+      if (acc.mode) metaParts.push(`chmod ${acc.mode}`);
+      if (acc.expires_at) metaParts.push('Ablauf: ' + formatTs(acc.expires_at));
+    }
+    if (acc.check?.checked_at) {
+      metaParts.push('Check: ' + formatTs(acc.check.checked_at));
+    }
+
+    return `
+      <div class="cookie-row">
+        <div class="cookie-row-main">
+          <span class="light-dot ${lightClass}" title="${escapeHtml(acc.status_text || '')}"></span>
+          <div class="cookie-info">
+            <div class="cookie-name-line">
+              <span class="cookie-name">${escapeHtml(acc.account)}</span>
+              <span class="cookie-kind-tag">${escapeHtml(acc.kind === 'notube' ? 'notube.cc' : 'streamrecorder.io')}</span>
+            </div>
+            <div class="cookie-status-msg">${escapeHtml(acc.status_text || '')}</div>
+            <div class="cookie-meta-line">${escapeHtml(metaParts.filter(Boolean).join(' · '))}</div>
+          </div>
+        </div>
+        <div class="cookie-row-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-cookie-check="${escapeHtml(acc.account)}">Prüfen</button>
+          <button type="button" class="btn btn-primary btn-sm" data-cookie-edit="${escapeHtml(acc.account)}">Ersetzen</button>
+          ${acc.removable ? `<button type="button" class="btn btn-danger btn-sm" data-cookie-remove="${escapeHtml(acc.account)}">Entfernen</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadCookies() {
+  try {
+    cookiesPayload = await apiFetch('/voduploader/api/cookies');
+    renderCookies();
+  } catch (err) {
+    showToast('Cookie-Status konnte nicht geladen werden: ' + err.message, 'error');
+  }
+}
+
+function openCookieModal(mode, account) {
+  cookieModalMode = mode;
+  cookieModalAccount = account || '';
+  const modal = document.getElementById('cookieModal');
+  const title = document.getElementById('cookieModalTitle');
+  const wrap = document.getElementById('cookieAccountFieldWrap');
+  const nameInput = document.getElementById('cookieAccountNameInput');
+  const textInput = document.getElementById('cookieContentInput');
+  const fileInput = document.getElementById('cookieFileInput');
+  const saveBtn = document.getElementById('saveCookieBtn');
+
+  if (textInput) textInput.value = '';
+  if (fileInput) fileInput.value = '';
+  if (nameInput) nameInput.value = '';
+
+  if (mode === 'add') {
+    if (title) title.innerText = 'Neuen Streamrecorder-Account hinzufügen';
+    if (wrap) wrap.hidden = false;
+    if (saveBtn) saveBtn.innerText = 'Account anlegen';
+  } else {
+    if (title) title.innerText = 'Cookies aktualisieren: ' + cookieModalAccount;
+    if (wrap) wrap.hidden = true;
+    if (saveBtn) saveBtn.innerText = 'Speichern & prüfen';
+  }
+  if (modal) modal.hidden = false;
+}
+
+function closeCookieModal() {
+  const modal = document.getElementById('cookieModal');
+  if (modal) modal.hidden = true;
+}
+
+async function saveCookieFromModal() {
+  const content = (document.getElementById('cookieContentInput')?.value || '').trim();
+  const runCheck = Boolean(document.getElementById('cookieRunCheckToggle')?.checked ?? true);
+  const saveBtn = document.getElementById('saveCookieBtn');
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.innerText = 'Speichert…';
+  }
+  try {
+    if (cookieModalMode === 'add') {
+      const account = (document.getElementById('cookieAccountNameInput')?.value || '').trim().toLowerCase();
+      if (!account) throw new Error('Bitte einen Account-Namen eingeben.');
+      const data = await apiFetch('/voduploader/api/cookies/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account, content }),
+      });
+      if (data.cookies) cookiesPayload = data.cookies;
+      renderCookies();
+      closeCookieModal();
+      const checkInfo = data.check ? ` (${data.check.message})` : '';
+      showToast(`Account '${data.account}' angelegt${checkInfo}.`, data.check && data.check.ok === false ? 'error' : '');
+    } else {
+      if (!content) throw new Error('Bitte Cookie-Inhalt einfügen oder eine Datei auswählen.');
+      const data = await apiFetch('/voduploader/api/cookies/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account: cookieModalAccount, content, check: runCheck }),
+      });
+      if (data.cookies) cookiesPayload = data.cookies;
+      renderCookies();
+      closeCookieModal();
+      const checkMsg = data.check ? ` · Check: ${data.check.message}` : '';
+      showToast(`Cookies für '${data.account}' gespeichert${checkMsg}`, data.check && data.check.ok === false ? 'error' : '');
+    }
+  } catch (err) {
+    showToast('Fehler: ' + err.message, 'error');
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.innerText = cookieModalMode === 'add' ? 'Account anlegen' : 'Speichern & prüfen';
+    }
+  }
+}
+
+async function checkCookies(account, btn) {
+  const original = btn ? btn.innerText : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = 'Prüft…';
+  }
+  try {
+    const data = await apiFetch('/voduploader/api/cookies/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(account ? { account } : {}),
+    });
+    if (data.cookies) cookiesPayload = data.cookies;
+    renderCookies();
+    if (account && data.results && data.results[account]) {
+      const r = data.results[account];
+      showToast(`${account}: ${r.message}`, r.ok === false ? 'error' : '');
+    } else {
+      showToast('Cookie-Prüfung abgeschlossen.');
+    }
+  } catch (err) {
+    showToast('Prüfung fehlgeschlagen: ' + err.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = original;
+    }
+  }
+}
+
+async function removeCookieAccount(account) {
+  if (!confirm(`Streamrecorder-Account '${account}' wirklich entfernen?`)) return;
+  const deleteFile = confirm(`Soll die zugehörige Cookie-Datei von '${account}' ebenfalls gelöscht werden?`);
+  try {
+    const data = await apiFetch('/voduploader/api/cookies/accounts', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account, delete_file: deleteFile }),
+    });
+    if (data.cookies) cookiesPayload = data.cookies;
+    renderCookies();
+    showToast(`Account '${account}' entfernt.`);
+  } catch (err) {
+    showToast('Entfernen fehlgeschlagen: ' + err.message, 'error');
+  }
+}
+
+function readFileIntoCookieTextarea(file) {
+  if (!file) return;
+  if (file.size > 256 * 1024) {
+    showToast('Datei zu groß (max. 256 KiB).', 'error');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const area = document.getElementById('cookieContentInput');
+    if (area) area.value = String(reader.result || '');
+    showToast(`Datei '${file.name}' geladen.`);
+  };
+  reader.readAsText(file);
+}
+
 document.getElementById('saveBtn')?.addEventListener('click', saveSettings);
 document.getElementById('discardBtn')?.addEventListener('click', () => {
   draftValues = Object.assign({}, settingsPayload.values || {});
@@ -383,4 +601,57 @@ document.getElementById('previewModal')?.addEventListener('click', e => {
   if (e.target.id === 'previewModal') e.target.hidden = true;
 });
 
+document.getElementById('addAccountBtn')?.addEventListener('click', () => openCookieModal('add', ''));
+document.getElementById('checkAllCookiesBtn')?.addEventListener('click', e => checkCookies('', e.currentTarget));
+document.getElementById('closeCookieModalBtn')?.addEventListener('click', closeCookieModal);
+document.getElementById('cookieModal')?.addEventListener('click', e => {
+  if (e.target.id === 'cookieModal') closeCookieModal();
+});
+document.getElementById('saveCookieBtn')?.addEventListener('click', saveCookieFromModal);
+document.getElementById('pickCookieFileBtn')?.addEventListener('click', () => {
+  document.getElementById('cookieFileInput')?.click();
+});
+document.getElementById('cookieFileInput')?.addEventListener('change', e => {
+  const f = e.target.files?.[0];
+  readFileIntoCookieTextarea(f);
+});
+
+const dropzone = document.getElementById('cookieDropzone');
+if (dropzone) {
+  ['dragenter', 'dragover'].forEach(evt => {
+    dropzone.addEventListener(evt, e => {
+      e.preventDefault();
+      dropzone.classList.add('is-dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach(evt => {
+    dropzone.addEventListener(evt, e => {
+      e.preventDefault();
+      dropzone.classList.remove('is-dragover');
+    });
+  });
+  dropzone.addEventListener('drop', e => {
+    const f = e.dataTransfer?.files?.[0];
+    readFileIntoCookieTextarea(f);
+  });
+}
+
+document.addEventListener('click', e => {
+  const checkBtn = e.target.closest('[data-cookie-check]');
+  if (checkBtn) {
+    checkCookies(checkBtn.dataset.cookieCheck, checkBtn);
+    return;
+  }
+  const editBtn = e.target.closest('[data-cookie-edit]');
+  if (editBtn) {
+    openCookieModal('update', editBtn.dataset.cookieEdit);
+    return;
+  }
+  const removeBtn = e.target.closest('[data-cookie-remove]');
+  if (removeBtn) {
+    removeCookieAccount(removeBtn.dataset.cookieRemove);
+  }
+});
+
+loadCookies();
 loadSettings();

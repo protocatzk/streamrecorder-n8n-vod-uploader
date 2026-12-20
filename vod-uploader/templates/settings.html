@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20261220">
-  <link rel="stylesheet" href="/voduploader/static/settings.css?v=20261220">
+  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20261220b">
+  <link rel="stylesheet" href="/voduploader/static/settings.css?v=20261220b">
 </head>
 <body>
   <header class="topbar">
@@ -56,6 +56,26 @@
 
     <nav class="section-nav" id="sectionNav" aria-label="Kategorien"></nav>
 
+    <!-- Cookie-Verwaltung & dynamische Streamrecorder-Accounts (#10, #16) -->
+    <section class="panel cookie-panel" id="sec-cookies" aria-label="Cookies und Accounts">
+      <header class="panel-header cookie-panel-head">
+        <div>
+          <h2 class="panel-title">Cookies &amp; Accounts</h2>
+          <p class="settings-section-desc">
+            Cookie-Ampel für Streamrecorder &amp; notube. Cookies per Drag-&amp;-Drop oder Paste aktualisieren (Rechte <code>0640</code>) – inklusive sofortigem Gültigkeits-Check.
+          </p>
+        </div>
+        <div class="section-action-btns">
+          <span class="muted-pill" id="cookiesWritablePill">Prüfe…</span>
+          <button type="button" class="btn btn-ghost" id="checkAllCookiesBtn">Alle prüfen</button>
+          <button type="button" class="btn btn-primary" id="addAccountBtn">+ Account hinzufügen</button>
+        </div>
+      </header>
+      <div class="cookie-list" id="cookieList">
+        <div class="empty-state empty-compact"><div class="empty-sub">Lade Cookie-Status…</div></div>
+      </div>
+    </section>
+
     <form id="settingsForm" class="settings-sections" autocomplete="off">
       <div class="panel">
         <div class="empty-state">
@@ -78,6 +98,39 @@
     </div>
   </div>
 
+  <!-- Cookie upload / paste modal -->
+  <div class="modal-backdrop" id="cookieModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="cookieModalTitle">
+      <div class="modal-head">
+        <h3 id="cookieModalTitle">Cookies aktualisieren</h3>
+        <button type="button" class="btn btn-ghost" id="closeCookieModalBtn">Schließen</button>
+      </div>
+      <div class="cookie-modal-body">
+        <div id="cookieAccountFieldWrap" class="modal-field" hidden>
+          <label class="setting-label" for="cookieAccountNameInput">Account-Name</label>
+          <input type="text" id="cookieAccountNameInput" class="modal-input" placeholder="z. B. neueraccount (a-z, 0-9, -, _)" maxlength="40" autocomplete="off">
+        </div>
+        <div class="dropzone" id="cookieDropzone">
+          <div class="dropzone-title">Cookie-Datei hierher ziehen oder auswählen</div>
+          <div class="dropzone-sub">Netscape <code>cookies.txt</code>, Browser-JSON oder roher Cookie-Header (max. 256 KiB)</div>
+          <input type="file" id="cookieFileInput" accept=".txt,.json,text/plain,application/json" hidden>
+          <button type="button" class="btn btn-ghost" id="pickCookieFileBtn">Datei wählen</button>
+        </div>
+        <div class="modal-field">
+          <label class="setting-label" for="cookieContentInput">Oder direkt einfügen</label>
+          <textarea id="cookieContentInput" class="cookie-textarea" rows="7" placeholder="# Netscape HTTP Cookie File ...&#10;oder: session=abc; csrf=xyz"></textarea>
+        </div>
+        <div class="modal-footer-row">
+          <label class="cookie-check-opt">
+            <input type="checkbox" id="cookieRunCheckToggle" checked>
+            <span>Nach dem Speichern sofort live prüfen</span>
+          </label>
+          <button type="button" class="btn btn-primary" id="saveCookieBtn">Speichern &amp; prüfen</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Digest preview modal -->
   <div class="modal-backdrop" id="previewModal" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
@@ -91,7 +144,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/voduploader/static/common.js?v=20261220"></script>
-  <script src="/voduploader/static/settings.js?v=20261220"></script>
+  <script src="/voduploader/static/common.js?v=20261220b"></script>
+  <script src="/voduploader/static/settings.js?v=20261220b"></script>
 </body>
 </html>

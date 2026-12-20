@@ -32,6 +32,9 @@ services:
       - TELEGRAM_CHANNEL_USERNAME
       - INTERNAL_API_TOKEN
       - DOWNLOAD_INACTIVITY_TIMEOUT
+      - DISK_MIN_FREE_GB
+      - DISK_SIZE_FACTOR
+      - COOKIES_DIR
       - FFMPEG_THREADS
       - RSS_ENABLED
       - RSS_OPML_FILE
@@ -104,10 +107,9 @@ services:
       - ./session_data:/app/session_data
       - ./rss_data:/app/rss_data
       - ./state_data:/app/state
-      # Cookie-Verzeichnis (notube_cookies.txt). Der Bot liest die Datei bei
-      # jeder Anfrage neu, sie kann also im laufenden Betrieb ersetzt werden.
-      # Read-only: der Bot schreibt niemals in die Cookies.
-      - ./ytdlp:/app/ytdlp:ro
+      # Cookie-Verzeichnis (notube_cookies.txt & Streamrecorder-Cookies).
+      # Beschreibbar gemountet fuer das Cookie-Management im Dashboard (Rechte 0640).
+      - ./ytdlp:/app/ytdlp
       # OPML-Datei wird nicht mehr benoetigt, da RSS_FEED_URLS genutzt wird.
       # Fuer den Rueckfall auf eine lokale OPML wieder einkommentieren:
       # - ../rss-app-opml.xml:/app/rss-app-opml.xml:ro

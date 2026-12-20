@@ -321,6 +321,204 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
+/* Cookie-Verwaltung (#10, #16) */
+.cookie-panel {
+  margin-bottom: 16px;
+}
+
+.cookie-panel-head {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cookie-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cookie-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(9, 9, 11, 0.45);
+  flex-wrap: wrap;
+}
+
+.cookie-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.light-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+
+.light-green {
+  background: #10b981;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.7);
+}
+
+.light-yellow {
+  background: #f59e0b;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.65);
+}
+
+.light-red {
+  background: #f43f5e;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.7);
+}
+
+.cookie-info {
+  min-width: 0;
+}
+
+.cookie-name-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cookie-name {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.cookie-kind-tag {
+  font-size: 0.68rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #a1a1aa;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.cookie-status-msg {
+  font-size: 0.8rem;
+  color: #d4d4d8;
+  margin-top: 2px;
+}
+
+.cookie-meta-line {
+  font-size: 0.73rem;
+  font-family: "JetBrains Mono", monospace;
+  color: #71717a;
+  margin-top: 3px;
+}
+
+.cookie-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cookie-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal-input,
+.cookie-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(9, 9, 11, 0.72);
+  color: #f4f4f5;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.8rem;
+  outline: none;
+}
+
+.cookie-textarea {
+  resize: vertical;
+  min-height: 130px;
+}
+
+.modal-input:focus,
+.cookie-textarea:focus {
+  border-color: rgba(124, 92, 255, 0.8);
+  box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.2);
+}
+
+.dropzone {
+  border: 1.5px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: 18px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dropzone.is-dragover {
+  border-color: rgba(124, 92, 255, 0.9);
+  background: rgba(124, 92, 255, 0.1);
+}
+
+.dropzone-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.dropzone-sub {
+  font-size: 0.76rem;
+  color: #a1a1aa;
+}
+
+.modal-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cookie-check-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #d4d4d8;
+  cursor: pointer;
+}
+
+.pill-warn {
+  border-color: rgba(245, 158, 11, 0.45) !important;
+  color: #fcd34d !important;
+}
+
+.pill-ok {
+  border-color: rgba(16, 185, 129, 0.4) !important;
+  color: #6ee7b7 !important;
+}
+
 @media (max-width: 720px) {
   .setting-row {
     flex-direction: column;

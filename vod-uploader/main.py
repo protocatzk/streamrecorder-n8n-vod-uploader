@@ -36,8 +36,15 @@ from template_loader import LOGIN_HTML, DASHBOARD_HTML, TOPICS_HTML, SETTINGS_HT
 from job_store import JobStore
 from state_db import StateDB
 from settings_store import SettingsStore
+from cookie_manager import CookieManager, NOTUBE_ACCOUNT_ID
 from streamrecorder_poller import StreamrecorderPoller
-from telegram_reports import DigestScheduler, TopicIndexManager, normalize_digest_interval
+from telegram_reports import (
+    DigestScheduler,
+    TopicIndexManager,
+    check_disk_space,
+    get_disk_usage_info,
+    normalize_digest_interval,
+)
 from auth_utils import (
     build_topic_link,
     parse_n8n_webhooks,
@@ -116,6 +123,11 @@ ALERT_CHAT_ID = os.getenv('ALERT_CHAT_ID', '').strip() or None
 ALERT_COOLDOWN_SECONDS = max(60, int(os.getenv('ALERT_COOLDOWN_SECONDS', '21600')))
 DOWNLOAD_INACTIVITY_TIMEOUT = int(os.getenv('DOWNLOAD_INACTIVITY_TIMEOUT', '120'))
 DOWNLOAD_CHUNK_SIZE = max(64 * 1024, int(os.getenv('DOWNLOAD_CHUNK_SIZE', str(1024 * 1024))))
+DISK_MIN_FREE_GB = max(0, int(float(os.getenv('DISK_MIN_FREE_GB', '5'))))
+try:
+    DISK_SIZE_FACTOR = max(1.0, float(os.getenv('DISK_SIZE_FACTOR', '2.0')))
+except ValueError:
+    DISK_SIZE_FACTOR = 2.0
 
 # --- rss.app Archiv ---
 RSS_ENABLED = os.getenv('RSS_ENABLED', 'true').lower() in ('true', '1', 'yes')
@@ -948,6 +960,41 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
 
             # 2. Video herunterladen oder gespeicherte Datei wiederverwenden
             if need_download:
+                try:
+                    expected_bytes = int(float(filesize_mb) * 1024 * 1024) if filesize_mb not in (None, "", "N/A") else 0
+                except (TypeError, ValueError):
+                    expected_bytes = 0
+                disk_check = check_disk_space(
+                    job_dir,
+                    expected_bytes=expected_bytes,
+                    min_free_gb=DISK_MIN_FREE_GB,
+                    size_factor=DISK_SIZE_FACTOR,
+                    stage="download",
+                )
+                if not disk_check.get("ok", True):
+                    keep_files = True
+                    disk_msg = (
+                        f"Disk-Guard (Download): nur {disk_check['free_gb']} GiB frei, "
+                        f"benötigt {disk_check['required_gb']} GiB."
+                    )
+                    logger.warning(f"[{job_id}] {disk_msg} Job wird pausiert.")
+                    await JOB_STORE.aupdate(key, status="paused", stage="disk_low", error=disk_msg)
+                    if state.active_job and state.active_job.get("job_id") == job_id:
+                        state.active_job['stage'] = 'paused'
+                        state.active_job['stage_label'] = disk_msg
+                    await send_cookie_alert(
+                        "disk_guard:download",
+                        "Disk-Guard: Zu wenig Speicherplatz",
+                        f"Job: {streamer} - {title}\n{disk_msg}",
+                    )
+                    return {
+                        "status": "paused",
+                        "reason": "disk_low",
+                        "job_id": job_id,
+                        "message": disk_msg,
+                        "disk": disk_check,
+                    }, 200
+
                 last_dl_report_time = 0.0
                 def dl_progress(done, total):
                     nonlocal last_dl_report_time
@@ -1124,6 +1171,37 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             split_threshold_bytes, target_part_size_bytes = get_split_limits()
 
             if not upload_files and actual_size > split_threshold_bytes:
+                split_disk_check = check_disk_space(
+                    job_dir,
+                    expected_bytes=actual_size,
+                    min_free_gb=DISK_MIN_FREE_GB,
+                    size_factor=DISK_SIZE_FACTOR,
+                    stage="split",
+                )
+                if not split_disk_check.get("ok", True):
+                    keep_files = True
+                    disk_msg = (
+                        f"Disk-Guard (Split): nur {split_disk_check['free_gb']} GiB frei, "
+                        f"benötigt {split_disk_check['required_gb']} GiB."
+                    )
+                    logger.warning(f"[{job_id}] {disk_msg} Job wird vor dem Split pausiert.")
+                    await JOB_STORE.aupdate(key, status="paused", stage="disk_low", error=disk_msg)
+                    if state.active_job and state.active_job.get("job_id") == job_id:
+                        state.active_job['stage'] = 'paused'
+                        state.active_job['stage_label'] = disk_msg
+                    await send_cookie_alert(
+                        "disk_guard:split",
+                        "Disk-Guard: Zu wenig Speicherplatz für Split",
+                        f"Job: {streamer} - {title}\n{disk_msg}",
+                    )
+                    return {
+                        "status": "paused",
+                        "reason": "disk_low",
+                        "job_id": job_id,
+                        "message": disk_msg,
+                        "disk": split_disk_check,
+                    }, 200
+
                 for stale_step in glob.glob(os.path.join(job_dir, "split_step_*")):
                     shutil.rmtree(stale_step, ignore_errors=True)
                 duration_sec = await get_video_duration(temp_video)
@@ -1735,11 +1813,34 @@ async def handle_cookie_alert(request):
     return web.json_response({"status": "ok", "sent": sent})
 
 
-STREAMRECORDER_COOKIE_FILES = {
+DEFAULT_STREAMRECORDER_COOKIE_FILES = {
     "ripperchieff": "streamrecorder.io ripperchieff.txt",
     "karpfenchieff": "streamrecorder karpfenchieff.txt",
     "karbfenchieff": "streamrecorder.io_ karbfenchieff.txt",
 }
+COOKIES_DIR = os.getenv('COOKIES_DIR', '').strip() or os.path.dirname(NOTUBE_COOKIES_FILE) or "/app/ytdlp"
+
+COOKIE_MANAGER = CookieManager(
+    cookies_dir=COOKIES_DIR,
+    state_dir=STATE_DIR,
+    notube_cookies_file=NOTUBE_COOKIES_FILE,
+    default_sr_cookie_files=DEFAULT_STREAMRECORDER_COOKIE_FILES,
+    initial_sr_accounts=STREAMRECORDER_ACCOUNTS,
+    db=STATE_DB,
+)
+STREAMRECORDER_COOKIE_FILES = COOKIE_MANAGER.sr_cookie_files
+
+
+def sync_streamrecorder_accounts() -> None:
+    """Synchronisiert dynamische Cookie-Accounts in Poller, Digest und Legacy-Dict."""
+    files = COOKIE_MANAGER.sr_cookie_files
+    STREAMRECORDER_COOKIE_FILES.clear()
+    STREAMRECORDER_COOKIE_FILES.update(files)
+    if "streamrecorder_poller" in globals():
+        streamrecorder_poller.cookie_files = dict(files)
+        streamrecorder_poller.accounts = list(files.keys())
+    if "digest_scheduler" in globals():
+        digest_scheduler.sr_cookie_files = dict(files)
 
 
 async def enqueue_streamrecorder_item(data: dict) -> dict:
@@ -1768,8 +1869,8 @@ async def enqueue_streamrecorder_item(data: dict) -> dict:
 streamrecorder_poller = StreamrecorderPoller(
     on_item=enqueue_streamrecorder_item,
     cookie_files=STREAMRECORDER_COOKIE_FILES,
-    cookies_dir=os.path.dirname(NOTUBE_COOKIES_FILE) or "/app/ytdlp",
-    accounts=STREAMRECORDER_ACCOUNTS,
+    cookies_dir=COOKIES_DIR,
+    accounts=list(STREAMRECORDER_COOKIE_FILES.keys()),
     interval_seconds=STREAMRECORDER_POLL_INTERVAL,
     limit_per_target=STREAMRECORDER_LIMIT_PER_TARGET,
     request_timeout=STREAMRECORDER_REQUEST_TIMEOUT,
@@ -1791,7 +1892,7 @@ async def handle_streamrecorder_check(request):
     auth_err = check_rss_auth(request)
     if auth_err is not None:
         return auth_err
-    if not STREAMRECORDER_ENABLED:
+    if not streamrecorder_poller.enabled:
         return web.json_response({"status": "disabled"}, status=503)
     started = streamrecorder_poller.trigger()
     return web.json_response(
@@ -1836,7 +1937,7 @@ digest_scheduler = DigestScheduler(
     get_rss_status=rss_archiver.status,
     get_sr_status=streamrecorder_poller.status,
     sr_cookie_files=STREAMRECORDER_COOKIE_FILES,
-    cookies_dir=os.path.dirname(NOTUBE_COOKIES_FILE) or "/app/ytdlp",
+    cookies_dir=COOKIES_DIR,
 )
 
 SETTINGS_STORE = SettingsStore(
@@ -1855,9 +1956,19 @@ SETTINGS_STORE = SettingsStore(
         "rss_item_timeout_seconds": RSS_ITEM_TIMEOUT_SECONDS,
         "rss_probe_timeout_seconds": RSS_PROBE_TIMEOUT_SECONDS,
         "rss_poll_timeout_seconds": RSS_POLL_TIMEOUT_SECONDS,
+        "rss_max_items_per_poll": RSS_MAX_ITEMS_PER_POLL,
+        "rss_retry_base_seconds": RSS_RETRY_BASE_SECONDS,
+        "rss_retry_max_delay_seconds": RSS_RETRY_MAX_DELAY_SECONDS,
         "rss_max_retries_per_poll": RSS_MAX_RETRIES_PER_POLL,
+        "streamrecorder_enabled": STREAMRECORDER_ENABLED,
         "streamrecorder_shadow_mode": STREAMRECORDER_SHADOW_MODE,
         "streamrecorder_poll_interval_seconds": STREAMRECORDER_POLL_INTERVAL,
+        "parallel_upload_workers": PARALLEL_WORKERS,
+        "download_inactivity_timeout": DOWNLOAD_INACTIVITY_TIMEOUT,
+        "upload_split_threshold_gb": UPLOAD_SPLIT_THRESHOLD_GB_RAW,
+        "upload_target_part_gb": UPLOAD_TARGET_PART_GB_RAW,
+        "disk_min_free_gb": DISK_MIN_FREE_GB,
+        "disk_size_factor": str(round(DISK_SIZE_FACTOR, 1)) if str(round(DISK_SIZE_FACTOR, 1)) in ("1.0", "1.5", "2.0", "2.5", "3.0") else "2.0",
         "alert_cooldown_seconds": ALERT_COOLDOWN_SECONDS,
         "forward_drop_author": FORWARD_DROP_AUTHOR,
     },
@@ -1867,6 +1978,9 @@ SETTINGS_STORE = SettingsStore(
 def apply_runtime_settings(values: dict, *, start_services: bool = True) -> dict:
     """Wendet geaenderte Einstellungen sofort ohne Container-Neustart an."""
     global ALERT_COOLDOWN_SECONDS, FORWARD_DROP_AUTHOR
+    global PARALLEL_WORKERS, DOWNLOAD_INACTIVITY_TIMEOUT
+    global UPLOAD_SPLIT_THRESHOLD_GB_RAW, UPLOAD_TARGET_PART_GB_RAW
+    global DISK_MIN_FREE_GB, DISK_SIZE_FACTOR
     cancelled_jobs: list[str] = []
 
     # Topic-Index
@@ -1892,6 +2006,12 @@ def apply_runtime_settings(values: dict, *, start_services: bool = True) -> dict
     rss_archiver.item_timeout = max(60, int(values.get("rss_item_timeout_seconds") or 5400))
     rss_archiver.probe_timeout = max(15, int(values.get("rss_probe_timeout_seconds") or 180))
     rss_archiver.poll_timeout = max(30, int(values.get("rss_poll_timeout_seconds") or 300))
+    rss_archiver.max_items_per_poll = max(0, int(values.get("rss_max_items_per_poll") if values.get("rss_max_items_per_poll") is not None else 10))
+    rss_archiver.retry_base_seconds = max(60, int(values.get("rss_retry_base_seconds") or 900))
+    rss_archiver.retry_max_delay_seconds = max(
+        rss_archiver.retry_base_seconds,
+        int(values.get("rss_retry_max_delay_seconds") or 21600),
+    )
     rss_archiver.max_retries_per_poll = max(0, int(values.get("rss_max_retries_per_poll") or 0))
     if start_services:
         if target_rss != rss_archiver.enabled:
@@ -1902,8 +2022,29 @@ def apply_runtime_settings(values: dict, *, start_services: bool = True) -> dict
         rss_archiver.enabled = target_rss
 
     # Streamrecorder
+    new_sr_enabled = bool(values.get("streamrecorder_enabled"))
+    old_sr_enabled = streamrecorder_poller.enabled
+    streamrecorder_poller.enabled = new_sr_enabled
     streamrecorder_poller.shadow_mode = bool(values.get("streamrecorder_shadow_mode"))
     streamrecorder_poller.interval = max(60, int(values.get("streamrecorder_poll_interval_seconds") or 900))
+    if start_services:
+        if new_sr_enabled and not old_sr_enabled:
+            streamrecorder_poller.start()
+        elif not new_sr_enabled and old_sr_enabled:
+            streamrecorder_poller.stop()
+
+    # Uploads & Limits
+    PARALLEL_WORKERS = max(1, min(8, int(values.get("parallel_upload_workers") or 3)))
+    DOWNLOAD_INACTIVITY_TIMEOUT = max(15, min(1800, int(values.get("download_inactivity_timeout") or 120)))
+    UPLOAD_SPLIT_THRESHOLD_GB_RAW = str(values.get("upload_split_threshold_gb") or "").strip()
+    UPLOAD_TARGET_PART_GB_RAW = str(values.get("upload_target_part_gb") or "").strip()
+
+    # Disk-Guard
+    DISK_MIN_FREE_GB = max(0, int(values.get("disk_min_free_gb") if values.get("disk_min_free_gb") is not None else 5))
+    try:
+        DISK_SIZE_FACTOR = max(1.0, float(values.get("disk_size_factor") or 2.0))
+    except (TypeError, ValueError):
+        DISK_SIZE_FACTOR = 2.0
 
     # Allgemein
     ALERT_COOLDOWN_SECONDS = max(60, int(values.get("alert_cooldown_seconds") or 21600))
@@ -1929,6 +2070,7 @@ def _settings_api_response(extra: dict | None = None) -> dict:
             "running": rss_archiver._lock.locked() or rss_archiver._worker_busy,
         },
         "streamrecorder": streamrecorder_poller.summary(),
+        "disk": get_disk_usage_info(STATE_DIR, min_free_gb=DISK_MIN_FREE_GB),
     }
     if extra:
         payload.update(extra)
@@ -2283,6 +2425,215 @@ async def handle_job_cancel(request):
     return web.json_response({"status": result, "key": key}, status=202)
 
 
+async def handle_job_retry(request):
+    """Setzt einen fehlgeschlagenen/pausierten Job wieder auf 'queued' und weckt den Worker."""
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+
+    key = resolve_job_key(
+        str(data.get("key") or "").strip() or None,
+        str(data.get("job_id") or "").strip() or None,
+    )
+    if not key:
+        return _json_error("Job nicht gefunden.", 404)
+
+    record = JOB_STORE.get(key)
+    if record is None:
+        return _json_error("Job nicht gefunden.", 404)
+    if key in state.job_running:
+        return _json_error("Job läuft bereits.", 409)
+
+    if record.get("status") != "queued":
+        # Bereits erledigte Download-/Upload-Schritte bleiben erhalten!
+        await JOB_STORE.aupdate(key, status="queued", error=None)
+    state.job_cancel_requested.pop(key, None)
+    if state.cancelled_jobs.pop(key, None) is not None:
+        await state.asave_cancelled_jobs()
+    notify_job_worker()
+    logger.info("[%s] Job manuell erneut eingereiht (Stage: %s).", key, record.get("stage"))
+    return web.json_response({"status": "queued", "key": key, "stage": record.get("stage")})
+
+
+# --- Cookie-Verwaltung & dynamische Streamrecorder-Accounts (#10, #16) ---
+
+async def _run_live_cookie_check(account: str) -> dict:
+    acc = str(account or "").strip().lower()
+    if acc == NOTUBE_ACCOUNT_ID:
+        downloader = getattr(rss_archiver, "notube", None)
+        if downloader is None:
+            result = {"ok": None, "message": "notube-Downloader nicht initialisiert."}
+            COOKIE_MANAGER.record_check_result(acc, **result)
+            return result
+        try:
+            is_plus = await downloader.ensure_subscription(force=True)
+            st = downloader.status()
+            if st.get("last_error"):
+                result = {"ok": False, "message": f"Fehler: {str(st['last_error'])[:160]}"}
+            elif is_plus:
+                result = {"ok": True, "message": "Gültig (Plus-Abo erkannt)"}
+            else:
+                result = {"ok": True, "message": "Erreichbar (Free-Session)"}
+        except Exception as exc:
+            result = {"ok": False, "message": f"Check fehlgeschlagen: {str(exc)[:160]}"}
+        COOKIE_MANAGER.record_check_result(acc, **result)
+        return result
+
+    # Streamrecorder live check
+    try:
+        cookie = streamrecorder_poller._load_cookie(acc)
+        timeout = aiohttp.ClientTimeout(total=min(20, max(5, STREAMRECORDER_REQUEST_TIMEOUT)))
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            targets = await streamrecorder_poller._fetch_targets(session, cookie)
+        result = {"ok": True, "message": f"Gültig ({len(targets)} Targets)", "targets": len(targets)}
+    except Exception as exc:
+        result = {"ok": False, "message": str(exc)[:180]}
+    COOKIE_MANAGER.record_check_result(acc, **result)
+    return result
+
+
+async def handle_cookies_list(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    return web.json_response(COOKIE_MANAGER.status())
+
+
+async def handle_cookies_upload(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+
+    account = ""
+    raw_content = ""
+    run_check = True
+    ctype = (getattr(request, "content_type", None) or request.headers.get("Content-Type", "") or "").lower()
+    if "multipart/" in ctype:
+        try:
+            reader = await request.multipart()
+            async for field in reader:
+                if field.name == "account":
+                    account = (await field.text()).strip()
+                elif field.name in ("file", "content"):
+                    data = await field.read(decode=True)
+                    raw_content = data.decode("utf-8", errors="replace")
+                elif field.name == "check":
+                    val = (await field.text()).strip().lower()
+                    run_check = val not in ("false", "0", "no")
+        except Exception as exc:
+            return _json_error(f"Multipart-Upload fehlgeschlagen: {exc}", 400)
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            return _json_error("Ungültige JSON-Anfrage.", 400)
+        if not isinstance(body, dict):
+            return _json_error("JSON-Objekt erwartet.", 400)
+        account = str(body.get("account") or "").strip()
+        raw_content = str(body.get("content") or "")
+        if "check" in body:
+            run_check = bool(body.get("check"))
+
+    if not account:
+        return _json_error("Account fehlt.", 400)
+
+    try:
+        meta = COOKIE_MANAGER.save_cookie(account, raw_content)
+    except KeyError as exc:
+        return _json_error(str(exc), 404)
+    except PermissionError as exc:
+        return _json_error(str(exc), 403)
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+
+    check_res = await _run_live_cookie_check(account) if run_check else None
+    return web.json_response({
+        "status": "ok",
+        "account": account.lower(),
+        "meta": meta,
+        "check": check_res,
+        "cookies": COOKIE_MANAGER.status(),
+    })
+
+
+async def handle_cookies_check(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    account = str((body or {}).get("account") or "").strip().lower() if isinstance(body, dict) else ""
+    if account:
+        try:
+            COOKIE_MANAGER.resolve_path(account)
+        except KeyError as exc:
+            return _json_error(str(exc), 404)
+        res = await _run_live_cookie_check(account)
+        return web.json_response({"status": "ok", "results": {account: res}, "cookies": COOKIE_MANAGER.status()})
+
+    results = {}
+    for acc in COOKIE_MANAGER.sr_accounts + [NOTUBE_ACCOUNT_ID]:
+        results[acc] = await _run_live_cookie_check(acc)
+    return web.json_response({"status": "ok", "results": results, "cookies": COOKIE_MANAGER.status()})
+
+
+async def handle_cookies_account_add(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    try:
+        body = await request.json()
+    except Exception:
+        return _json_error("Ungültige JSON-Anfrage.", 400)
+    if not isinstance(body, dict):
+        return _json_error("JSON-Objekt erwartet.", 400)
+
+    account = str(body.get("account") or "").strip()
+    raw_content = str(body.get("content") or "") or None
+    try:
+        norm, meta = COOKIE_MANAGER.add_account(account, raw_content)
+    except PermissionError as exc:
+        return _json_error(str(exc), 403)
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+
+    sync_streamrecorder_accounts()
+    check_res = await _run_live_cookie_check(norm) if raw_content else None
+    return web.json_response({
+        "status": "ok",
+        "account": norm,
+        "meta": meta,
+        "check": check_res,
+        "cookies": COOKIE_MANAGER.status(),
+    }, status=201)
+
+
+async def handle_cookies_account_delete(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    account = str((body or {}).get("account") or request.query.get("account") or "").strip().lower()
+    delete_file = bool((body or {}).get("delete_file", False))
+    try:
+        removed_file = COOKIE_MANAGER.remove_account(account, delete_file=delete_file)
+    except KeyError as exc:
+        return _json_error(str(exc), 404)
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+
+    sync_streamrecorder_accounts()
+    return web.json_response({
+        "status": "ok",
+        "account": account,
+        "deleted_file": removed_file,
+        "cookies": COOKIE_MANAGER.status(),
+    })
+
+
 async def handle_health(request):
     is_busy = state.upload_lock.locked()
     split_threshold_bytes, target_part_bytes = get_split_limits()
@@ -2304,6 +2655,7 @@ async def handle_health(request):
         "streamrecorder": streamrecorder_poller.summary(),
         "topic_index": topic_index_manager.summary(),
         "digest": digest_scheduler.summary(),
+        "disk": get_disk_usage_info(STATE_DIR, min_free_gb=DISK_MIN_FREE_GB),
     })
 
 # --- Dashboard & Telegram Authentication Handlers ---
@@ -2704,6 +3056,9 @@ async def handle_dashboard_status(request):
         "streamrecorder": streamrecorder_poller.status(),
         "topic_index": topic_index_manager.summary(),
         "digest": digest_scheduler.status(),
+        "disk": get_disk_usage_info(STATE_DIR, min_free_gb=DISK_MIN_FREE_GB),
+        "jobs": JOB_STORE.list_public_jobs(),
+        "cookies": COOKIE_MANAGER.status()["summary"],
         "channel_username": TELEGRAM_CHANNEL_USERNAME,
         "n8n_workflows": sorted(N8N_WEBHOOKS)
     })
@@ -2736,6 +3091,10 @@ async def handle_dashboard_events(request):
             "history": list(state.history),
             "logs": list(state.log_buffer),
             "rss": rss_archiver.status(),
+            "streamrecorder": streamrecorder_poller.status(),
+            "disk": get_disk_usage_info(STATE_DIR, min_free_gb=DISK_MIN_FREE_GB),
+            "jobs": JOB_STORE.list_public_jobs(),
+            "cookies": COOKIE_MANAGER.status()["summary"],
             "n8n_workflows": sorted(N8N_WEBHOOKS)
         }
         await response.write(f"data: {json.dumps(init_data, ensure_ascii=False)}\n\n".encode('utf-8'))
@@ -2752,6 +3111,10 @@ async def handle_dashboard_events(request):
                 "history": list(state.history),
                 "logs": list(state.log_buffer),
                 "rss": rss_archiver.status(),
+                "streamrecorder": streamrecorder_poller.status(),
+                "disk": get_disk_usage_info(STATE_DIR, min_free_gb=DISK_MIN_FREE_GB),
+                "jobs": JOB_STORE.list_public_jobs(),
+                "cookies": COOKIE_MANAGER.status()["summary"],
                 "n8n_workflows": sorted(N8N_WEBHOOKS)
             }
             await response.write(f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode('utf-8'))
@@ -2898,13 +3261,13 @@ async def on_startup(app):
     else:
         logger.info("RSS-Archiv ist deaktiviert.")
 
-    if STREAMRECORDER_ENABLED:
+    if streamrecorder_poller.enabled:
         streamrecorder_poller.start()
         logger.info(
             "Streamrecorder-Poller aktiviert (Accounts: %s, Intervall: %ss, Shadow-Mode: %s).",
             ", ".join(streamrecorder_poller.accounts) or "-",
-            STREAMRECORDER_POLL_INTERVAL,
-            STREAMRECORDER_SHADOW_MODE,
+            streamrecorder_poller.interval,
+            streamrecorder_poller.shadow_mode,
         )
     else:
         logger.info("Streamrecorder-Poller ist deaktiviert (STREAMRECORDER_ENABLED=false).")
@@ -3077,7 +3440,15 @@ def create_app():
     app.router.add_get('/voduploader/api/status', handle_dashboard_status)
     app.router.add_get('/voduploader/api/events', handle_dashboard_events)
     app.router.add_post('/voduploader/api/jobs/cancel', handle_job_cancel)
+    app.router.add_post('/voduploader/api/jobs/retry', handle_job_retry)
     app.router.add_static('/voduploader/static/', path=str(STATIC_DIR))
+
+    # Cookie-Verwaltung & dynamische Streamrecorder-Accounts (#10, #16)
+    app.router.add_get('/voduploader/api/cookies', handle_cookies_list)
+    app.router.add_post('/voduploader/api/cookies/upload', handle_cookies_upload)
+    app.router.add_post('/voduploader/api/cookies/check', handle_cookies_check)
+    app.router.add_post('/voduploader/api/cookies/accounts', handle_cookies_account_add)
+    app.router.add_delete('/voduploader/api/cookies/accounts', handle_cookies_account_delete)
 
     # Topic-Verwaltung
     app.router.add_get('/voduploader/topics', handle_topics_page)

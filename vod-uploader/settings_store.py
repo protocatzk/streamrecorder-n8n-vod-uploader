@@ -42,6 +42,16 @@ SETTINGS_SECTIONS: list[dict[str, str]] = [
         "description": "Laufzeit-Optionen für den nativen Streamrecorder-Poller.",
     },
     {
+        "id": "uploads",
+        "title": "Uploads & Limits",
+        "description": "Steuert Parallelität, Split-Grenzen und Download-Timeouts im laufenden Betrieb.",
+    },
+    {
+        "id": "disk_guard",
+        "title": "Disk-Guard (Speicherschutz)",
+        "description": "Prüft vor jedem Download und Split, ob genug freier Speicherplatz vorhanden ist.",
+    },
+    {
         "id": "general",
         "title": "Allgemein & Alerts",
         "description": "Benachrichtigungs-Cooldown und Weiterleitungsoptionen.",
@@ -178,6 +188,36 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "max": 1800,
     },
     {
+        "key": "rss_max_items_per_poll",
+        "section": "rss",
+        "type": "int",
+        "label": "Max. neue Items pro Poll",
+        "description": "0 = unbegrenzt. Begrenzt, wie viele neue Videos pro RSS-Durchlauf verarbeitet werden.",
+        "default": 10,
+        "min": 0,
+        "max": 100,
+    },
+    {
+        "key": "rss_retry_base_seconds",
+        "section": "rss",
+        "type": "int",
+        "label": "Retry-Backoff Basis (Sekunden)",
+        "description": "Wartezeit vor dem ersten Wiederholungsversuch nach einem RSS-Fehler.",
+        "default": 900,
+        "min": 60,
+        "max": 86400,
+    },
+    {
+        "key": "rss_retry_max_delay_seconds",
+        "section": "rss",
+        "type": "int",
+        "label": "Retry-Backoff Maximum (Sekunden)",
+        "description": "Maximale Wartezeit zwischen zwei automatischen RSS-Retries.",
+        "default": 21600,
+        "min": 60,
+        "max": 604800,
+    },
+    {
         "key": "rss_max_retries_per_poll",
         "section": "rss",
         "type": "int",
@@ -188,6 +228,14 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "max": 50,
     },
     # --- Streamrecorder ---
+    {
+        "key": "streamrecorder_enabled",
+        "section": "streamrecorder",
+        "type": "bool",
+        "label": "Streamrecorder-Poller aktiv",
+        "description": "Startet oder stoppt den nativen Streamrecorder-Poller sofort ohne Neustart.",
+        "default": False,
+    },
     {
         "key": "streamrecorder_shadow_mode",
         "section": "streamrecorder",
@@ -205,6 +253,77 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "default": 900,
         "min": 60,
         "max": 86400,
+    },
+    # --- Uploads & Limits ---
+    {
+        "key": "parallel_upload_workers",
+        "section": "uploads",
+        "type": "int",
+        "label": "Parallele Upload-Worker",
+        "description": "Anzahl gleichzeitiger MTProto-Verbindungen beim Telegram-Upload (1–8).",
+        "default": 3,
+        "min": 1,
+        "max": 8,
+    },
+    {
+        "key": "download_inactivity_timeout",
+        "section": "uploads",
+        "type": "int",
+        "label": "Download-Inaktivitäts-Timeout (Sekunden)",
+        "description": "Abbruch, wenn so lange keine Bytes beim direkten Download eintreffen.",
+        "default": 120,
+        "min": 15,
+        "max": 1800,
+    },
+    {
+        "key": "upload_split_threshold_gb",
+        "section": "uploads",
+        "type": "str",
+        "label": "Split-Schwelle Override (GiB)",
+        "description": "Leer = automatisch (3.7 GiB Premium / 1.8 GiB Bot). Beispiel: 3.5 oder 1.7.",
+        "placeholder": "automatisch",
+        "default": "",
+        "max_length": 16,
+        "optional_positive_float": True,
+        "max_float": 4.0,
+    },
+    {
+        "key": "upload_target_part_gb",
+        "section": "uploads",
+        "type": "str",
+        "label": "Zielgröße pro Teil Override (GiB)",
+        "description": "Leer = automatisch (3.2 GiB Premium / 1.4 GiB Bot). Beispiel: 3.0 oder 1.4.",
+        "placeholder": "automatisch",
+        "default": "",
+        "max_length": 16,
+        "optional_positive_float": True,
+        "max_float": 4.0,
+    },
+    # --- Disk-Guard ---
+    {
+        "key": "disk_min_free_gb",
+        "section": "disk_guard",
+        "type": "int",
+        "label": "Mindest-Puffer (GiB)",
+        "description": "So viel Speicherplatz muss nach Download/Split mindestens frei bleiben (0 = nur Faktor).",
+        "default": 5,
+        "min": 0,
+        "max": 500,
+    },
+    {
+        "key": "disk_size_factor",
+        "section": "disk_guard",
+        "type": "select",
+        "label": "Platzfaktor auf erwartete Größe",
+        "description": "Multiplikator vor Download (für Split wird automatisch 0.5 abgezogen, mind. 1.0x).",
+        "default": "2.0",
+        "options": [
+            {"value": "1.0", "label": "1.0× (knapp)"},
+            {"value": "1.5", "label": "1.5× (moderat)"},
+            {"value": "2.0", "label": "2.0× (empfohlen)"},
+            {"value": "2.5", "label": "2.5× (konservativ)"},
+            {"value": "3.0", "label": "3.0× (sehr sicher)"},
+        ],
     },
     # --- Allgemein ---
     {
@@ -272,6 +391,16 @@ def validate_setting_value(spec: dict[str, Any], raw: Any) -> Any:
         max_len = int(spec.get("max_length") or 500)
         if len(value) > max_len:
             raise ValueError(f"Wert für '{key}' ist zu lang (max. {max_len} Zeichen).")
+        if spec.get("optional_positive_float") and value:
+            try:
+                num = float(value.replace(",", "."))
+            except ValueError as exc:
+                raise ValueError(f"Zahl (z. B. 1.8) oder leer erwartet für '{key}'.") from exc
+            max_f = spec.get("max_float")
+            if num <= 0 or (max_f is not None and num > float(max_f)):
+                limit_hint = f" (max. {max_f})" if max_f is not None else ""
+                raise ValueError(f"Wert für '{key}' muss > 0{limit_hint} sein.")
+            return str(round(num, 2))
         return value
 
     raise ValueError(f"Unbekannter Einstellungstyp '{kind}' für '{key}'.")

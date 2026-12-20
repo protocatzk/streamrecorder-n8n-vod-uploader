@@ -161,6 +161,40 @@ class JobStore:
         records.sort(key=lambda item: item.get("created_at", ""))
         return records
 
+    def list_public_jobs(self) -> List[Dict[str, Any]]:
+        """Gibt alle offenen und fehlgeschlagenen Jobs ohne Geheimnisse (z. B. Cookies) zurueck."""
+        status_rank = {"running": 0, "queued": 1, "paused": 2, "failed": 3}
+        items: List[Dict[str, Any]] = []
+        for record in self._jobs.values():
+            payload = record.get("payload") or {}
+            uploaded_ids = record.get("uploaded_message_ids") or []
+            parts = record.get("parts") or []
+            items.append({
+                "key": record.get("key") or "",
+                "job_id": record.get("job_id") or "",
+                "status": record.get("status") or "unknown",
+                "stage": record.get("stage") or "",
+                "attempts": int(record.get("attempts") or 0),
+                "error": record.get("error") or "",
+                "source": str(payload.get("source") or "streamrecorder").strip().lower(),
+                "account": str(payload.get("account") or "").strip(),
+                "streamer": str(payload.get("streamer") or "").strip(),
+                "title": str(payload.get("title") or "Kein Titel").strip(),
+                "filesize_mb": payload.get("filesize_mb"),
+                "downloaded": bool(record.get("downloaded")),
+                "uploaded_parts": len(uploaded_ids) if isinstance(uploaded_ids, list) else 0,
+                "total_parts": len(parts) if isinstance(parts, list) else 0,
+                "created_at": record.get("created_at") or "",
+                "updated_at": record.get("updated_at") or "",
+            })
+        items.sort(
+            key=lambda item: (
+                status_rank.get(item["status"], 9),
+                -(self._record_timestamp(item)),
+            )
+        )
+        return items
+
     # -------------------------------------------------------------- mutate
     def _new_record(self, key: str, payload: Dict[str, Any], job_id: str) -> Dict[str, Any]:
         return {
@@ -393,16 +427,19 @@ class JobStore:
     def job_counts(self) -> Dict[str, int]:
         queued = 0
         failed = 0
+        paused = 0
         retried = 0
         for record in self._jobs.values():
             st = record.get("status")
             if st in ("queued", "running"):
                 queued += 1
+            elif st == "paused":
+                paused += 1
             elif st == "failed":
                 failed += 1
             if int(record.get("attempts") or 0) > 1:
                 retried += 1
-        return {"queued": queued, "failed": failed, "retried": retried}
+        return {"queued": queued, "paused": paused, "failed": failed, "retried": retried}
 
     def summary(self) -> Dict[str, Any]:
         return {

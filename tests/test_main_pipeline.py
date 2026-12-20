@@ -14,6 +14,8 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.main, self._tmpdir = load_isolated_main()
         self.state_dir = self.main.STATE_DIR
         self.main.state.configure_persistence(self.state_dir)
+        # /tmp kann in CI/Dev ein kleines tmpfs (<5 GiB) sein; Disk-Guard hat eigene Tests.
+        self.main.DISK_MIN_FREE_GB = 0
 
     def tearDown(self) -> None:
         self._tmpdir.cleanup()

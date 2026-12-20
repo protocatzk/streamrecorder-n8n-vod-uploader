@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/dashboard.css?v=20261220">
+  <link rel="stylesheet" href="/voduploader/static/dashboard.css?v=20261220b">
 </head>
 <body>
   <header class="topbar">
@@ -59,11 +59,16 @@
         <div class="kpi-value" id="topicCount">–</div>
         <div class="kpi-hint">Verwalten →</div>
       </a>
-      <div class="kpi-card">
-        <div class="kpi-label">Ziel-Forum</div>
-        <div class="kpi-value kpi-accent" id="forumName">Ripper Archiv</div>
+      <a class="kpi-card kpi-link" href="/voduploader/settings#sec-disk_guard">
+        <div class="kpi-label">Speicher frei</div>
+        <div class="kpi-value" id="diskFree">–</div>
+        <div class="kpi-hint" id="diskHint">Prüfe Festplatte…</div>
+      </a>
+      <a class="kpi-card kpi-link" href="/voduploader/settings#sec-cookies">
+        <div class="kpi-label">Cookies</div>
+        <div class="kpi-value" id="cookieLightSummary">–</div>
         <div class="kpi-hint" id="pollerSummaryHint">Poller werden geladen…</div>
-      </div>
+      </a>
     </section>
 
     <!-- Primary: Active Upload + Queue -->
@@ -99,6 +104,47 @@
           </div>
         </div>
       </article>
+    </section>
+
+    <!-- Persistent Jobs & Retry Queue (#11) -->
+    <section class="panel panel-spaced" aria-label="Jobs und Wiederaufnahme">
+      <header class="panel-header panel-header-wrap">
+        <div class="panel-title-wrap">
+          <h2 class="panel-title">Jobs &amp; Wiederaufnahme</h2>
+          <div class="segmented" role="tablist" aria-label="Job-Status filtern">
+            <button type="button" class="seg-btn is-active" data-job-status="ALL">Alle</button>
+            <button type="button" class="seg-btn" data-job-status="active">Wartend</button>
+            <button type="button" class="seg-btn" data-job-status="failed">Fehler / Pausiert</button>
+          </div>
+        </div>
+        <div class="panel-actions job-filters">
+          <select id="jobSourceFilter" class="filter-select" aria-label="Quelle filtern">
+            <option value="ALL">Alle Quellen</option>
+            <option value="streamrecorder">Streamrecorder</option>
+            <option value="rss">RSS</option>
+          </select>
+          <input type="search" id="jobSearchInput" class="filter-input" placeholder="Streamer oder Titel…" aria-label="Jobs durchsuchen">
+        </div>
+      </header>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Quelle</th>
+              <th>Streamer</th>
+              <th>Titel / Fortschritt</th>
+              <th>Hinweis / Fehler</th>
+              <th>Aktion</th>
+            </tr>
+          </thead>
+          <tbody id="jobsTableBody">
+            <tr>
+              <td colspan="6" class="table-empty">Keine offenen oder fehlgeschlagenen Jobs.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <!-- Sources Grid: Streamrecorder + RSS -->
@@ -257,7 +303,7 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/voduploader/static/common.js?v=20261220"></script>
-  <script src="/voduploader/static/dashboard.js?v=20261220"></script>
+  <script src="/voduploader/static/common.js?v=20261220b"></script>
+  <script src="/voduploader/static/dashboard.js?v=20261220b"></script>
 </body>
 </html>

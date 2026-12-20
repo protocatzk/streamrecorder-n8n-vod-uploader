@@ -504,7 +504,11 @@ def next_digest_run_after(
     return candidate
 
 
-def get_disk_usage_info(path: str) -> dict[str, Any] | None:
+def get_disk_usage_info(
+    path: str,
+    *,
+    min_free_gb: float | None = None,
+) -> dict[str, Any] | None:
     target = path if path and os.path.exists(path) else os.getcwd()
     try:
         usage = shutil.disk_usage(target)
@@ -514,13 +518,59 @@ def get_disk_usage_info(path: str) -> dict[str, Any] | None:
     free = float(usage.free or 0)
     free_pct = (free / total * 100.0) if total > 0 else 0.0
     used_pct = 100.0 - free_pct if total > 0 else 0.0
+    min_bytes = (
+        max(0.0, float(min_free_gb)) * (1024 ** 3)
+        if min_free_gb is not None
+        else float(LOW_DISK_FREE_BYTES)
+    )
     return {
         "path": target,
+        "free_bytes": int(free),
+        "total_bytes": int(total),
         "free_gb": round(free / (1024 ** 3), 1),
         "total_gb": round(total / (1024 ** 3), 1),
         "free_pct": round(free_pct, 1),
         "used_pct": round(used_pct, 1),
-        "low": free < LOW_DISK_FREE_BYTES or free_pct < LOW_DISK_FREE_PCT,
+        "min_free_gb": round(min_bytes / (1024 ** 3), 1),
+        "low": free < min_bytes or free_pct < LOW_DISK_FREE_PCT,
+    }
+
+
+def check_disk_space(
+    path: str,
+    *,
+    expected_bytes: int = 0,
+    min_free_gb: float = 5.0,
+    size_factor: float = 2.0,
+    stage: str = "download",
+) -> dict[str, Any]:
+    """Prueft, ob vor Download oder Split genug freier Speicherplatz vorhanden ist.
+
+    - ``download``: erwartet mindestens ``min_free_gb + expected_bytes * size_factor``
+      (weil Download + moegliches Split-Segment temporaer parallel liegen).
+    - ``split``: die Originaldatei liegt bereits auf Platte, daher wird mindestens
+      ``min_free_gb + expected_bytes * max(1.0, size_factor - 0.5)`` verlangt.
+    """
+    info = get_disk_usage_info(path, min_free_gb=min_free_gb)
+    if info is None:
+        return {"ok": True, "unknown": True, "reason": "disk_usage unavailable", "stage": stage}
+
+    min_bytes = int(max(0.0, float(min_free_gb)) * (1024 ** 3))
+    exp = max(0, int(expected_bytes or 0))
+    factor = max(1.0, float(size_factor or 1.0))
+    effective_factor = factor if stage == "download" else max(1.0, factor - 0.5)
+    required_bytes = min_bytes + int(exp * effective_factor)
+    free_bytes = int(info["free_bytes"])
+    ok = free_bytes >= required_bytes
+    return {
+        **info,
+        "ok": ok,
+        "stage": stage,
+        "expected_bytes": exp,
+        "factor": round(effective_factor, 2),
+        "required_bytes": required_bytes,
+        "required_gb": round(required_bytes / (1024 ** 3), 2),
+        "shortfall_gb": round(max(0, required_bytes - free_bytes) / (1024 ** 3), 2),
     }
 
 

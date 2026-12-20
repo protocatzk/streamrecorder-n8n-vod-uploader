@@ -5,6 +5,11 @@ let logLevelFilter = 'ALL';
 let clearedLogCount = 0;
 let channelUsername = '';
 let n8nButtonsRendered = false;
+let lastJobs = [];
+let jobStatusFilter = 'ALL';
+let jobSourceFilter = 'ALL';
+let jobSearchQuery = '';
+let lastJobsSignature = '';
 
 const N8N_LABELS = {
   karbfenchieff: 'Karbfen',
@@ -596,12 +601,140 @@ function triggerN8n(name, btn) {
   );
 }
 
+function renderDisk(disk) {
+  const valEl = document.getElementById('diskFree');
+  const hintEl = document.getElementById('diskHint');
+  if (!valEl || !hintEl || !disk) return;
+  const freeGb = Number(disk.free_gb || 0).toFixed(1);
+  valEl.innerText = `${freeGb} GiB`;
+  valEl.className = 'kpi-value ' + (disk.low ? 'kpi-err' : (Number(disk.free_pct) < 20 ? 'kpi-warn' : 'kpi-ok'));
+  hintEl.innerText = `${disk.used_pct}% belegt · Min ${disk.min_free_gb ?? 5} GiB`;
+}
+
+function renderCookieSummary(summary) {
+  const el = document.getElementById('cookieLightSummary');
+  if (!el || !summary) return;
+  const g = Number(summary.green || 0);
+  const y = Number(summary.yellow || 0);
+  const r = Number(summary.red || 0);
+  el.innerHTML = `
+    <span class="cookie-dots" title="Grün: ${g} · Gelb: ${y} · Rot: ${r}">
+      <span class="cookie-dot-item"><span class="c-dot c-dot-green"></span>${g}</span>
+      <span class="cookie-dot-item"><span class="c-dot c-dot-yellow"></span>${y}</span>
+      <span class="cookie-dot-item"><span class="c-dot c-dot-red"></span>${r}</span>
+    </span>
+  `;
+}
+
+function renderJobsTable(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  lastJobs = list;
+
+  const q = jobSearchQuery.trim().toLowerCase();
+  const filtered = list.filter(job => {
+    const st = String(job.status || '').toLowerCase();
+    if (jobStatusFilter === 'active' && !['queued', 'running'].includes(st)) return false;
+    if (jobStatusFilter === 'failed' && !['failed', 'paused'].includes(st)) return false;
+    if (jobSourceFilter !== 'ALL' && String(job.source || '').toLowerCase() !== jobSourceFilter) return false;
+    if (q) {
+      const hay = `${job.streamer || ''} ${job.title || ''} ${job.account || ''} ${job.job_id || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const sig = JSON.stringify([jobStatusFilter, jobSourceFilter, q, filtered.map(j => [j.key, j.status, j.stage, j.error, j.uploaded_parts, j.total_parts, j.downloaded, j.attempts])]);
+  if (sig === lastJobsSignature) return;
+  lastJobsSignature = sig;
+
+  const tbody = document.getElementById('jobsTableBody');
+  if (!tbody) return;
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">Keine passenden offenen oder fehlgeschlagenen Jobs.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(job => {
+    const st = String(job.status || '').toLowerCase();
+    let badge = '<span class="status-pill status-pill-warn">Wartend</span>';
+    if (st === 'running') badge = '<span class="badge badge-live">Läuft</span>';
+    else if (st === 'paused') badge = '<span class="status-pill status-pill-warn">Pausiert</span>';
+    else if (st === 'failed') badge = '<span class="status-pill status-pill-err">Fehler</span>';
+
+    const progressParts = [];
+    if (job.downloaded) progressParts.push('Download fertig');
+    if (job.total_parts > 0) progressParts.push(`${job.uploaded_parts || 0}/${job.total_parts} Teile`);
+    else if (job.uploaded_parts > 0) progressParts.push(`${job.uploaded_parts} hochgeladen`);
+    if (job.attempts > 1) progressParts.push(`Versuch ${job.attempts}`);
+    const progressText = progressParts.join(' · ') || job.stage || 'wartet';
+
+    const srcLabel = escapeHtml(job.source || 'api') + (job.account ? ` · ${escapeHtml(job.account)}` : '');
+    const errText = job.error || '';
+    const errClass = st === 'paused' ? 'job-err-cell is-paused' : 'job-err-cell';
+
+    let actionHtml = '';
+    if (st === 'failed' || st === 'paused') {
+      actionHtml = `<button type="button" class="btn btn-primary btn-sm" data-retry-key="${escapeHtml(job.key)}">↻ Retry</button>`;
+    } else if (st === 'queued' || st === 'running') {
+      actionHtml = `<button type="button" class="btn btn-danger btn-sm" data-cancel-key="${escapeHtml(job.key)}">Abbrechen</button>`;
+    }
+
+    return `
+      <tr>
+        <td data-label="Status">${badge}</td>
+        <td data-label="Quelle" class="muted-sm">${srcLabel}</td>
+        <td data-label="Streamer" style="font-weight:600;color:var(--text);">${escapeHtml(job.streamer || 'Unbekannt')}</td>
+        <td data-label="Titel / Fortschritt">
+          <div style="color:var(--text);">${escapeHtml(job.title || 'Kein Titel')}</div>
+          <div class="muted-sm">${escapeHtml(progressText)}</div>
+        </td>
+        <td data-label="Hinweis / Fehler" class="${errClass}" title="${escapeHtml(errText)}">${escapeHtml(errText || '–')}</td>
+        <td data-label="Aktion">${actionHtml}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function retryJob(key, btn) {
+  if (!key) return;
+  const original = btn ? btn.innerText : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = '…';
+  }
+  try {
+    const res = await fetch('/voduploader/api/jobs/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      window.location.href = '/voduploader';
+      return;
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    showToast('Job erneut eingereiht – bereits erledigte Schritte werden übersprungen.', 'ok');
+    lastJobsSignature = '';
+    setTimeout(refreshStatus, 400);
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = original;
+    }
+    showToast(`Retry fehlgeschlagen (${e.message}).`, 'err');
+  }
+}
+
 function applyDashboardData(data) {
   if (!data || typeof data !== 'object') return;
   if (data.channel_username) channelUsername = data.channel_username;
   if (data.user) document.getElementById('userName').innerText = data.user;
   if (data.queue_count !== undefined) document.getElementById('queueCount').innerText = `${data.queue_count} Jobs`;
   if (data.topic_count !== undefined) document.getElementById('topicCount').innerText = `${data.topic_count}`;
+  if (data.disk !== undefined) renderDisk(data.disk);
+  if (data.cookies !== undefined) renderCookieSummary(data.cookies);
+  if (data.jobs !== undefined) renderJobsTable(data.jobs);
   if (data.active_job !== undefined) renderActiveJob(data.active_job);
   if (data.queue !== undefined) renderQueue(data.queue);
   if (data.history !== undefined) renderHistory(data.history);
@@ -675,8 +808,35 @@ function bindEvents() {
     });
   });
 
-  // Delegierte Klicks für dynamisch gerenderte Cancel- & n8n-Buttons
+  document.querySelectorAll('.seg-btn[data-job-status]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.seg-btn[data-job-status]').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      jobStatusFilter = btn.dataset.jobStatus || 'ALL';
+      lastJobsSignature = '';
+      renderJobsTable(lastJobs);
+    });
+  });
+
+  document.getElementById('jobSourceFilter')?.addEventListener('change', e => {
+    jobSourceFilter = e.target.value || 'ALL';
+    lastJobsSignature = '';
+    renderJobsTable(lastJobs);
+  });
+
+  document.getElementById('jobSearchInput')?.addEventListener('input', e => {
+    jobSearchQuery = e.target.value || '';
+    lastJobsSignature = '';
+    renderJobsTable(lastJobs);
+  });
+
+  // Delegierte Klicks für dynamisch gerenderte Cancel-, Retry- & n8n-Buttons
   document.addEventListener('click', e => {
+    const retryBtn = e.target.closest('[data-retry-key]');
+    if (retryBtn) {
+      retryJob(retryBtn.dataset.retryKey, retryBtn);
+      return;
+    }
     const forceCancelBtn = e.target.closest('[data-force-cancel-key]');
     if (forceCancelBtn) {
       cancelJob(forceCancelBtn.dataset.forceCancelKey, forceCancelBtn, true);

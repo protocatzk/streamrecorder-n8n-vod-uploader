@@ -267,7 +267,7 @@ body {
 /* KPI Strip */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.9rem;
 }
 
@@ -970,6 +970,76 @@ body {
 .toast-warn { border-color: rgba(245, 158, 11, 0.45); }
 .toast-err { border-color: rgba(244, 63, 94, 0.5); }
 
+/* Job-Filter (#11) & Cookie-Ampel (#10) */
+.kpi-warn { color: var(--amber); }
+.kpi-err { color: var(--rose); }
+
+.job-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.filter-select,
+.filter-input {
+  background: var(--bg-subtle);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.36rem 0.65rem;
+  font-family: inherit;
+  font-size: 0.8rem;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.filter-input {
+  min-width: 190px;
+}
+
+.filter-select:focus,
+.filter-input:focus {
+  border-color: var(--accent);
+}
+
+.job-err-cell {
+  color: var(--rose);
+  font-size: 0.78rem;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-err-cell.is-paused {
+  color: var(--amber);
+}
+
+.cookie-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.cookie-dot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.c-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.c-dot-green { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.6); }
+.c-dot-yellow { background: var(--amber); box-shadow: 0 0 8px rgba(245, 158, 11, 0.5); }
+.c-dot-red { background: var(--rose); box-shadow: 0 0 8px rgba(244, 63, 94, 0.6); }
+
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
@@ -990,6 +1060,9 @@ body {
 
 /* Responsive breakpoints */
 @media (max-width: 1100px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .primary-grid,
   .sources-grid {
     grid-template-columns: 1fr;
