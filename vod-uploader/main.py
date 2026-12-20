@@ -2483,16 +2483,18 @@ async def _run_live_cookie_check(account: str) -> dict:
         return result
 
     # Streamrecorder live check
+    extra = None
     try:
         cookie = streamrecorder_poller._load_cookie(acc)
         timeout = aiohttp.ClientTimeout(total=min(20, max(5, STREAMRECORDER_REQUEST_TIMEOUT)))
         async with aiohttp.ClientSession(timeout=timeout) as session:
             targets = await streamrecorder_poller._fetch_targets(session, cookie)
-        result = {"ok": True, "message": f"Gültig ({len(targets)} Targets)", "targets": len(targets)}
+        extra = {"targets": len(targets)}
+        result = {"ok": True, "message": f"Gültig ({len(targets)} Targets)"}
     except Exception as exc:
         result = {"ok": False, "message": str(exc)[:180]}
-    COOKIE_MANAGER.record_check_result(acc, **result)
-    return result
+    COOKIE_MANAGER.record_check_result(acc, ok=result["ok"], message=result["message"], extra=extra)
+    return {**result, **(extra or {})}
 
 
 async def handle_cookies_list(request):

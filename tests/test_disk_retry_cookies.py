@@ -369,6 +369,54 @@ class CookieManagerAndSettingsTests(unittest.IsolatedAsyncioTestCase):
         finally:
             tmpdir.cleanup()
 
+    async def test_live_cookie_check_endpoint_streamrecorder_success(self) -> None:
+        main_mod, tmpdir = load_isolated_main()
+        try:
+            cookies_dir = os.path.join(tmpdir.name, "ytdlp")
+            os.makedirs(cookies_dir, exist_ok=True)
+            main_mod.COOKIE_MANAGER.cookies_dir = cookies_dir
+            main_mod.streamrecorder_poller.cookies_dir = cookies_dir
+            main_mod.COOKIE_MANAGER.save_cookie("ripperchieff", "session=valid")
+            main_mod.state.active_sessions["sid-ok"] = {
+                "user": "@tester",
+                "created_at": time.time(),
+                "expires_at": time.time() + 3600,
+            }
+            cookies = {"vod_session": "sid-ok"}
+
+            class _FakeSession:
+                def __init__(self, *args, **kwargs):
+                    pass
+                async def __aenter__(self):
+                    return self
+                async def __aexit__(self, *args):
+                    return False
+
+            fake_targets = [SimpleNamespace(target_id="1"), SimpleNamespace(target_id="2")]
+            with (
+                mock.patch.object(main_mod.aiohttp, "ClientTimeout", lambda **kw: kw),
+                mock.patch.object(main_mod.aiohttp, "ClientSession", _FakeSession),
+                mock.patch.object(main_mod.streamrecorder_poller, "_load_cookie", return_value="session=valid"),
+                mock.patch.object(
+                    main_mod.streamrecorder_poller,
+                    "_fetch_targets",
+                    new=mock.AsyncMock(return_value=fake_targets),
+                ),
+            ):
+                resp = await main_mod.handle_cookies_check(
+                    FakeRequest(cookies=cookies, payload={"account": "ripperchieff"})
+                )
+
+            self.assertEqual(resp.status, 200)
+            res = resp.body["results"]["ripperchieff"]
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["targets"], 2)
+            entry = next(e for e in resp.body["cookies"]["accounts"] if e["account"] == "ripperchieff")
+            self.assertEqual(entry["light"], "green")
+            self.assertEqual(entry["check"]["targets"], 2)
+        finally:
+            tmpdir.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()
