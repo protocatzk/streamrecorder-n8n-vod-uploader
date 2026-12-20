@@ -765,8 +765,126 @@
       color: var(--muted);
     }
 
+    .f-chip .cnt {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9.5px;
+      opacity: 0.72;
+      margin-left: 3px;
+    }
+
+    .tab-cnt {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      opacity: 0.75;
+      margin-left: 4px;
+    }
+
+    .kb-focus {
+      border-color: rgba(99, 102, 241, 0.78) !important;
+      box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.28);
+    }
+
+    /* Analytics / Data Quality */
+    .sub-tabs {
+      display: inline-flex;
+      gap: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+      margin-bottom: 10px;
+    }
+    .sub-tab {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .sub-tab:hover { color: var(--text); }
+    .sub-tab.active { background: var(--accent-soft); color: var(--accent-text); }
+
+    .stats-kpis {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .stat-val {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-lbl {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .stats-two {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .bar-list { display: flex; flex-direction: column; gap: 7px; }
+    .bar-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 82px; gap: 8px; align-items: center; font-size: 11.5px; }
+    .bar-track { height: 7px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; background: var(--accent); }
+    .bar-meta { text-align: right; color: var(--muted); font-family: 'JetBrains Mono', monospace; font-size: 10.5px; white-space: nowrap; }
+
+    .dup-list { display: flex; flex-direction: column; gap: 8px; }
+    .dup-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .dup-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .dup-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .dup-side {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .dup-side:hover { border-color: rgba(99, 102, 241, 0.45); }
+
+    .cmd-chip {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--cyan);
+      cursor: pointer;
+    }
+    .cmd-chip:hover { border-color: rgba(34, 211, 238, 0.5); }
+
     @media (max-width: 980px) {
       .results-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
     @media (max-width: 760px) {
@@ -778,6 +896,7 @@
       }
       .sidebar.open { display: flex; }
       .results-grid { grid-template-columns: 1fr; }
+      .stats-two, .dup-grid { grid-template-columns: 1fr; }
       .vod-top { flex-direction: column; align-items: stretch; }
       .vod-actions { justify-content: flex-end; }
     }
@@ -801,7 +920,7 @@
     <section class="search-shell">
       <div class="search-wrap">
         <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 105.05 13.06l4.2 4.2a1 1 0 001.4-1.42l-4.18-4.2A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z"/></svg>
-        <input id="qInput" class="search-input" type="search" placeholder="Suchen…" autocomplete="off" autofocus />
+        <input id="qInput" class="search-input" type="search" placeholder='Suchen… ("Phrase", -wort, streamer:, platform:, parts>1)' autocomplete="off" autofocus />
         <div class="search-right">
           <button id="clearBtn" class="clear-x" type="button" aria-label="Leeren">×</button>
           <span class="kbd" aria-hidden="true">/</span>
@@ -814,7 +933,8 @@
           <button type="button" class="mode-tab" data-mode="topics">Topics</button>
           <button type="button" class="mode-tab" data-mode="recent">Neueste</button>
           <button type="button" class="mode-tab" data-mode="multi">Mehrteiler</button>
-          <button type="button" class="mode-tab" data-mode="unmapped">Ohne Topic</button>
+          <button type="button" class="mode-tab" data-mode="unmapped">Ohne Topic<span class="tab-cnt" id="unmappedTabCnt"></span></button>
+          <button type="button" class="mode-tab" data-mode="stats">Statistik</button>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <button type="button" class="pill-btn mobile-filter-btn" id="mobileFilterBtn">Filter</button>
@@ -844,14 +964,18 @@
           <div class="facet-head"><span class="facet-title">Quelle</span></div>
           <div class="chip-grid" id="sourceChips">
             <button type="button" class="f-chip active" data-source="all">Alle</button>
-            <button type="button" class="f-chip" data-source="streamrecorder">SR</button>
-            <button type="button" class="f-chip" data-source="rss">RSS</button>
-            <button type="button" class="f-chip" data-source="legacy">Legacy</button>
+            <button type="button" class="f-chip" data-source="streamrecorder">SR<span class="cnt" data-src-cnt="streamrecorder"></span></button>
+            <button type="button" class="f-chip" data-source="rss">RSS<span class="cnt" data-src-cnt="rss"></span></button>
+            <button type="button" class="f-chip" data-source="legacy">Legacy<span class="cnt" data-src-cnt="legacy"></span></button>
           </div>
         </div>
 
         <div class="facet-group">
           <div class="facet-head"><span class="facet-title">Zeitraum</span></div>
+          <div class="chip-grid" id="dateModeChips" style="margin-bottom:6px;">
+            <button type="button" class="f-chip active" data-datemode="recorded">Aufnahme</button>
+            <button type="button" class="f-chip" data-datemode="uploaded">Upload</button>
+          </div>
           <div class="chip-grid" id="dateQuickChips">
             <button type="button" class="f-chip active" data-range="all">Alle</button>
             <button type="button" class="f-chip" data-range="7d">7T</button>
@@ -906,6 +1030,9 @@
         <div class="toolbar">
           <div class="toolbar-left" id="resultCount">–</div>
           <div class="toolbar-right" id="vodToolbarControls">
+            <a class="pill-btn" id="filterFeedLink" href="#" target="_blank" rel="noopener">RSS ↗</a>
+            <a class="pill-btn" id="exportCsvLink" href="#">CSV ↓</a>
+            <a class="pill-btn" id="exportJsonLink" href="#">JSON ↓</a>
             <select id="sortSelect" class="select-sm" aria-label="Sortierung">
               <option value="newest">Neueste</option>
               <option value="relevance">Relevanz</option>
@@ -940,6 +1067,11 @@
     const basePrefix = window.location.pathname.startsWith('/search') ? '/search' : '';
     const vodsApi = `${basePrefix}/api/vods`;
     const topicsApi = `${basePrefix}/api/search`;
+    const statsApi = `${basePrefix}/api/stats`;
+    const unmappedApi = `${basePrefix}/api/unmapped`;
+    const duplicatesApi = `${basePrefix}/api/duplicates`;
+    const exportApi = `${basePrefix}/api/export`;
+    const filterFeedApi = `${basePrefix}/feed/filter.xml`;
     const PAGE_SIZE = 30;
 
     document.getElementById('recentFeedLink').href = `${basePrefix}/feed/recent.xml`;
@@ -961,6 +1093,7 @@
       platforms: new Set(),
       streamer: '',
       source: 'all',
+      dateMode: 'recorded',
       month: '',
       dateFrom: '',
       dateTo: '',
@@ -969,8 +1102,10 @@
       multiOnly: false,
       sort: 'newest',
       view: 'list',
+      statsTab: 'overview',
       offset: 0,
       total: 0,
+      kbIndex: -1,
       openDetails: new Set(),
     };
 
@@ -1047,6 +1182,7 @@
       if (state.platforms.size) n += state.platforms.size;
       if (state.streamer) n += 1;
       if (state.source !== 'all') n += 1;
+      if (state.dateMode !== 'recorded') n += 1;
       if (state.month) n += 1;
       if (state.dateFrom || state.dateTo) n += 1;
       if (state.dur !== 'all') n += 1;
@@ -1069,6 +1205,7 @@
       setOrDel('platform', Array.from(state.platforms).sort().join(','));
       setOrDel('streamer', state.streamer);
       setOrDel('source', state.source !== 'all' ? state.source : '');
+      setOrDel('date_mode', state.dateMode !== 'recorded' ? state.dateMode : '');
       setOrDel('month', state.month);
       setOrDel('from', state.dateFrom);
       setOrDel('to', state.dateTo);
@@ -1099,6 +1236,52 @@
         parts.push(`<span>${archive.date_min.slice(0, 7)} – ${archive.date_max.slice(0, 7)}</span>`);
       }
       document.getElementById('archiveKpis').innerHTML = parts.join('');
+      const unCnt = document.getElementById('unmappedTabCnt');
+      if (unCnt) {
+        unCnt.textContent = archive.unmapped_count > 0 ? `(${fmtNum(archive.unmapped_count)})` : '';
+      }
+    }
+
+    function renderSourceCounts(sources) {
+      if (!sources) return;
+      document.querySelectorAll('[data-src-cnt]').forEach(el => {
+        const key = el.dataset.srcCnt;
+        const val = Number(sources[key] || 0);
+        el.textContent = val > 0 ? fmtNum(val) : '0';
+      });
+    }
+
+    function currentFilterParams() {
+      const params = new URLSearchParams();
+      if (state.q) params.set('q', state.q);
+      if (['all', 'recent', 'multi', 'unmapped'].includes(state.mode)) params.set('mode', state.mode);
+      if (state.platforms.size) params.set('platform', Array.from(state.platforms).join(','));
+      if (state.streamer) params.set('streamer', state.streamer);
+      if (state.source !== 'all') params.set('source', state.source);
+      if (state.dateMode !== 'recorded') params.set('date_mode', state.dateMode);
+      if (state.month) params.set('month', state.month);
+      if (state.dateFrom) params.set('from', state.dateFrom);
+      if (state.dateTo) params.set('to', state.dateTo);
+      if (state.dur !== 'all') params.set('dur', state.dur);
+      if (state.size !== 'all') params.set('size', state.size);
+      if (state.multiOnly) params.set('multi', '1');
+      if (state.sort) params.set('sort', state.sort);
+      return params;
+    }
+
+    function updateActionLinks() {
+      const qs = currentFilterParams().toString();
+      document.getElementById('filterFeedLink').href = `${filterFeedApi}?${qs}`;
+      document.getElementById('exportCsvLink').href = `${exportApi}?format=csv&${qs}`;
+      document.getElementById('exportJsonLink').href = `${exportApi}?format=json&${qs}`;
+    }
+
+    function fmtDurAvg(sec) {
+      const s = Math.round(Number(sec || 0));
+      if (!s) return '–';
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return h ? `${h}h ${m}m` : `${m}m`;
     }
 
     function renderPlatformFacets(platforms) {
@@ -1214,6 +1397,7 @@
       state.platforms.forEach(p => chips.push([p, () => { state.platforms.delete(p); lastPlatSig = ''; }]));
       if (state.streamer) chips.push([state.streamer, () => { state.streamer = ''; document.getElementById('streamerSelect').value = ''; }]);
       if (state.source !== 'all') chips.push([state.source, () => { state.source = 'all'; syncChipGroup('#sourceChips', 'source', 'all'); }]);
+      if (state.dateMode !== 'recorded') chips.push(['Upload-Datum', () => { state.dateMode = 'recorded'; syncChipGroup('#dateModeChips', 'datemode', 'recorded'); }]);
       if (state.month) chips.push([state.month, () => { state.month = ''; }]);
       if (state.dateFrom || state.dateTo) chips.push([`${state.dateFrom || '…'} – ${state.dateTo || '…'}`, () => {
         state.dateFrom = ''; state.dateTo = '';
@@ -1288,13 +1472,187 @@
       });
     }
 
+    function renderStatsShell(subHtml) {
+      document.getElementById('histPanel').hidden = true;
+      renderSpotlight(null);
+      document.getElementById('pager').hidden = true;
+      const host = document.getElementById('resultsHost');
+      host.innerHTML = `
+        <div class="sub-tabs" id="statsSubTabs">
+          <button type="button" class="sub-tab ${state.statsTab === 'overview' ? 'active' : ''}" data-stab="overview">Übersicht</button>
+          <button type="button" class="sub-tab ${state.statsTab === 'unmapped' ? 'active' : ''}" data-stab="unmapped">Ohne Topic</button>
+          <button type="button" class="sub-tab ${state.statsTab === 'duplicates' ? 'active' : ''}" data-stab="duplicates">Duplikate</button>
+        </div>
+        <div id="statsBody">${subHtml}</div>
+      `;
+      host.querySelectorAll('[data-stab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.statsTab = btn.dataset.stab;
+          runQuery();
+        });
+      });
+    }
+
+    function renderStatsOverview(data) {
+      const a = data.archive || {};
+      renderKpis(a, null);
+      document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(a.total_vods)}</strong> VODs`;
+      const maxP = Math.max(...(data.platforms || []).map(x => x.count), 1);
+      const maxS = Math.max(...(data.sources || []).map(x => x.count), 1);
+      const maxM = Math.max(...(data.months || []).map(x => x.count), 1);
+      const multiPct = a.total_vods ? Math.round((Number(a.multi_count || 0) / a.total_vods) * 100) : 0;
+
+      const body = `
+        <div class="stats-kpis">
+          <div class="stat-card"><div class="stat-val">${fmtNum(a.total_vods)}</div><div class="stat-lbl">VODs</div></div>
+          <div class="stat-card"><div class="stat-val">${fmtSizeGb(a.total_size_gb) || '0 GB'}</div><div class="stat-lbl">Volumen</div></div>
+          <div class="stat-card"><div class="stat-val">${esc(fmtSize(a.avg_size_mb))} · ${esc(fmtDurAvg(a.avg_duration_sec))}</div><div class="stat-lbl">Ø Größe · Dauer</div></div>
+          <div class="stat-card"><div class="stat-val">${multiPct}% · ${fmtNum(a.unmapped_count)}</div><div class="stat-lbl">Mehrteiler · Ohne Topic</div></div>
+        </div>
+        <div class="panel" style="margin-bottom:10px;">
+          <div class="hist-head"><span class="facet-title">Verlauf</span><span class="facet-count">${esc(data.date_mode === 'uploaded' ? 'Upload' : 'Aufnahme')}</span></div>
+          <div class="hist-bars" style="height:64px;">
+            ${(data.months || []).map(m => {
+              const px = Math.max(4, Math.round((m.count / maxM) * 44));
+              return `<div class="hist-col" data-stat-month="${esc(m.key)}" title="${esc(m.key)}: ${fmtNum(m.count)} · ${fmtSizeGb(m.size_gb)}">
+                <div class="hist-bar-track"><div class="hist-bar" style="height:${px}px;"></div></div>
+                <span class="hist-label">${esc(m.label)}</span>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="stats-two">
+          <div class="panel">
+            <div class="hist-head"><span class="facet-title">Plattformen</span></div>
+            <div class="bar-list">
+              ${(data.platforms || []).map(p => `
+                <div class="bar-row">
+                  <span style="text-transform:uppercase;font-weight:600;">${esc(p.id)}</span>
+                  <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, Math.round((p.count / maxP) * 100))}%;background:${platColor(p.id)};"></div></div>
+                  <span class="bar-meta">${fmtNum(p.count)} · ${fmtSizeGb(p.size_gb)}</span>
+                </div>`).join('')}
+            </div>
+          </div>
+          <div class="panel">
+            <div class="hist-head"><span class="facet-title">Quellen</span></div>
+            <div class="bar-list">
+              ${(data.sources || []).map(s => `
+                <div class="bar-row">
+                  <span style="font-weight:600;">${esc(s.id === 'streamrecorder' ? 'SR' : s.id.toUpperCase())}</span>
+                  <div class="bar-track"><div class="bar-fill" style="width:${Math.max(s.count ? 2 : 0, Math.round((s.count / maxS) * 100))}%;background:${s.id === 'streamrecorder' ? 'var(--cyan)' : s.id === 'rss' ? 'var(--emerald)' : s.id === 'legacy' ? 'var(--amber)' : 'var(--muted)'};"></div></div>
+                  <span class="bar-meta">${fmtNum(s.count)} · ${fmtSizeGb(s.size_gb)}</span>
+                </div>`).join('')}
+            </div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Streamer</th><th>VODs</th><th>Volumen</th><th>Mehrteiler</th><th>Zuletzt</th><th></th></tr></thead>
+            <tbody>
+              ${(data.top_streamers || []).map(s => `
+                <tr>
+                  <td><strong>${esc(s.name)}</strong></td>
+                  <td>${fmtNum(s.count)}</td>
+                  <td>${esc(fmtSizeGb(s.size_gb) || fmtSize(s.size_mb))}</td>
+                  <td>${fmtNum(s.multi_count)}</td>
+                  <td style="font-family:'JetBrains Mono',monospace;">${esc(s.last_date || '–')}</td>
+                  <td><button type="button" class="pill-btn" data-stat-streamer="${esc(s.key)}">VODs →</button></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+      renderStatsShell(body);
+      document.querySelectorAll('[data-stat-month]').forEach(el => {
+        el.addEventListener('click', () => {
+          state.month = el.dataset.statMonth;
+          setMode('all', true);
+        });
+      });
+      document.querySelectorAll('[data-stat-streamer]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.streamer = btn.dataset.statStreamer;
+          setMode('all', true);
+        });
+      });
+    }
+
+    function renderStatsUnmapped(data) {
+      document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(data.total_unmapped_vods)}</strong> VODs · ${fmtNum(data.unique_streamers)} Streamer`;
+      const rows = data.results || [];
+      const body = !rows.length ? '<div class="empty">Keine ungemappten VODs</div>' : `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Streamer</th><th>VODs</th><th>Größe</th><th>Plattform</th><th>Vorschlag</th><th>CLI</th></tr></thead>
+            <tbody>
+              ${rows.map(r => {
+                const sug = r.suggested_topic;
+                const cmd = sug ? `python3 scripts/archive_tools.py map-alias --alias "${r.name}" --topic-id ${sug.topic_id}` : '';
+                return `<tr>
+                  <td><a href="${esc(r.sample_url)}" target="_blank" rel="noopener" style="color:var(--text);text-decoration:none;font-weight:600;">${esc(r.name)}</a></td>
+                  <td>${fmtNum(r.count)}</td>
+                  <td>${esc(fmtSize(r.size_mb))}</td>
+                  <td>${(r.platforms || []).map(p => `<span class="tag tag-plat">${esc(p)}</span>`).join(' ')}</td>
+                  <td>${sug ? `<a class="tag tag-topic" href="${esc(sug.topic_url)}" target="_blank" rel="noopener"># ${esc(sug.display_name)}</a>` : '–'}</td>
+                  <td>${cmd ? `<button type="button" class="cmd-chip" data-copy-cmd="${esc(cmd)}">copy</button>` : '–'}</td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`;
+      renderStatsShell(body);
+      document.querySelectorAll('[data-copy-cmd]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copyCmd);
+            btn.textContent = '✓';
+            setTimeout(() => { btn.textContent = 'copy'; }, 1200);
+          } catch (_) {}
+        });
+      });
+    }
+
+    function renderStatsDuplicates(data) {
+      document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(data.total_pairs)}</strong> Paare · ${fmtNum(data.cross_source_pairs)} Cross-Source`;
+      const rows = data.results || [];
+      const body = !rows.length ? '<div class="empty">Keine Duplikate erkannt</div>' : `
+        <div class="dup-list">
+          ${rows.map(g => `
+            <div class="dup-card">
+              <div class="dup-head">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <strong>${esc(g.streamer)}</strong>
+                  ${g.cross_source ? '<span class="tag tag-src-legacy">Cross-Source</span>' : '<span class="tag">Selbe Quelle</span>'}
+                </div>
+                <span class="facet-count">Δ ${esc(g.diff_hours)}h${g.diff_sec !== null ? ` · Δ ${esc(g.diff_sec)}s` : ''}</span>
+              </div>
+              <div class="dup-grid">
+                <a class="dup-side" href="${esc(g.a.url)}" target="_blank" rel="noopener">
+                  <div class="vod-badges" style="margin:0;">${srcTag(g.a.source)}<span class="tag tag-plat">${esc(g.a.platform || '–')}</span><span class="tag">${esc(g.a.duration || '–')}</span></div>
+                  <div style="font-size:12px;font-weight:500;">${esc(g.a.title)}</div>
+                  <div class="facet-count">${esc([g.a.date_ymd, fmtSize(g.a.size_mb), '#' + g.a.message_id].filter(Boolean).join(' · '))}</div>
+                </a>
+                <a class="dup-side" href="${esc(g.b.url)}" target="_blank" rel="noopener">
+                  <div class="vod-badges" style="margin:0;">${srcTag(g.b.source)}<span class="tag tag-plat">${esc(g.b.platform || '–')}</span><span class="tag">${esc(g.b.duration || '–')}</span></div>
+                  <div style="font-size:12px;font-weight:500;">${esc(g.b.title)}</div>
+                  <div class="facet-count">${esc([g.b.date_ymd, fmtSize(g.b.size_mb), '#' + g.b.message_id].filter(Boolean).join(' · '))}</div>
+                </a>
+              </div>
+            </div>`).join('')}
+        </div>`;
+      renderStatsShell(body);
+    }
+
     function renderVods(data) {
       state.total = Number(data.total || 0);
+      state.kbIndex = -1;
       renderKpis(data.archive, data.channel);
       renderPlatformFacets(data.facets?.platforms || []);
+      renderSourceCounts(data.facets?.sources || null);
       renderStreamerOptions(data.facets?.streamers || []);
       renderHistogram(data.facets?.months || []);
       renderSpotlight(data.spotlight);
+      updateActionLinks();
 
       document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(state.total)}</strong> Treffer`;
       const rows = data.results || [];
@@ -1429,10 +1787,11 @@
     function setMode(mode, trigger = true) {
       state.mode = mode;
       state.offset = 0;
-      const isTopics = mode === 'topics';
+      state.kbIndex = -1;
+      const hideSidebar = mode === 'topics' || mode === 'stats';
       document.querySelectorAll('#modeTabs .mode-tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-      document.getElementById('workspace').classList.toggle('no-sidebar', isTopics);
-      document.getElementById('vodToolbarControls').style.display = isTopics ? 'none' : 'flex';
+      document.getElementById('workspace').classList.toggle('no-sidebar', hideSidebar);
+      document.getElementById('vodToolbarControls').style.display = hideSidebar ? 'none' : 'flex';
       if (trigger) runQuery();
     }
 
@@ -1447,20 +1806,12 @@
       let url = '';
       if (state.mode === 'topics') {
         url = `${topicsApi}?q=${encodeURIComponent(state.q)}&limit=60`;
+      } else if (state.mode === 'stats') {
+        if (state.statsTab === 'unmapped') url = `${unmappedApi}?limit=100`;
+        else if (state.statsTab === 'duplicates') url = `${duplicatesApi}?limit=100`;
+        else url = `${statsApi}?date_mode=${encodeURIComponent(state.dateMode)}`;
       } else {
-        const params = new URLSearchParams();
-        if (state.q) params.set('q', state.q);
-        params.set('mode', state.mode);
-        if (state.platforms.size) params.set('platform', Array.from(state.platforms).join(','));
-        if (state.streamer) params.set('streamer', state.streamer);
-        if (state.source !== 'all') params.set('source', state.source);
-        if (state.month) params.set('month', state.month);
-        if (state.dateFrom) params.set('from', state.dateFrom);
-        if (state.dateTo) params.set('to', state.dateTo);
-        if (state.dur !== 'all') params.set('dur', state.dur);
-        if (state.size !== 'all') params.set('size', state.size);
-        if (state.multiOnly) params.set('multi', '1');
-        params.set('sort', state.sort);
+        const params = currentFilterParams();
         params.set('offset', String(state.offset));
         params.set('limit', String(PAGE_SIZE));
         url = `${vodsApi}?${params.toString()}`;
@@ -1471,7 +1822,11 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (state.mode === 'topics') renderTopics(data);
-        else renderVods(data);
+        else if (state.mode === 'stats') {
+          if (state.statsTab === 'unmapped') renderStatsUnmapped(data);
+          else if (state.statsTab === 'duplicates') renderStatsDuplicates(data);
+          else renderStatsOverview(data);
+        } else renderVods(data);
       } catch (err) {
         if (err.name === 'AbortError') return;
         document.getElementById('resultsHost').innerHTML = `<div class="empty">Fehler: ${esc(err.message)}</div>`;
@@ -1551,6 +1906,14 @@
         runQuery();
       });
     });
+    document.querySelectorAll('#dateModeChips .f-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.dateMode = btn.dataset.datemode;
+        state.offset = 0;
+        syncChipGroup('#dateModeChips', 'datemode', state.dateMode);
+        runQuery();
+      });
+    });
     document.querySelectorAll('#dateQuickChips .f-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         const r = btn.dataset.range;
@@ -1592,8 +1955,8 @@
     });
     document.getElementById('resetAllBtn').addEventListener('click', () => {
       state.q = ''; state.platforms.clear(); state.streamer = ''; state.source = 'all';
-      state.month = ''; state.dateFrom = ''; state.dateTo = ''; state.dur = 'all';
-      state.size = 'all'; state.multiOnly = false; state.offset = 0;
+      state.dateMode = 'recorded'; state.month = ''; state.dateFrom = ''; state.dateTo = '';
+      state.dur = 'all'; state.size = 'all'; state.multiOnly = false; state.offset = 0;
       lastPlatSig = '';
       document.getElementById('qInput').value = '';
       document.getElementById('streamerSelect').value = '';
@@ -1601,6 +1964,7 @@
       document.getElementById('dateTo').value = '';
       document.getElementById('multiOnly').checked = false;
       syncChipGroup('#sourceChips', 'source', 'all');
+      syncChipGroup('#dateModeChips', 'datemode', 'recorded');
       syncChipGroup('#dateQuickChips', 'range', 'all');
       syncChipGroup('#durChips', 'dur', 'all');
       syncChipGroup('#sizeChips', 'size', 'all');
@@ -1611,10 +1975,48 @@
       document.getElementById('resetAllBtn').click();
       setMode('all', true);
     });
+    function getKbCards() {
+      return Array.from(document.querySelectorAll('#resultsHost .vod-card, #resultsHost .grid-card, #resultsHost tbody tr'));
+    }
+    function updateKbFocus() {
+      const cards = getKbCards();
+      cards.forEach((el, idx) => el.classList.toggle('kb-focus', idx === state.kbIndex));
+      if (state.kbIndex >= 0 && cards[state.kbIndex]) {
+        cards[state.kbIndex].scrollIntoView({ block: 'nearest' });
+      }
+    }
     document.addEventListener('keydown', e => {
-      if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && !e.ctrlKey && !e.metaKey) {
+      const tag = document.activeElement?.tagName;
+      if (e.key === 'Escape') {
+        if (tag === 'INPUT' || tag === 'SELECT') document.activeElement.blur();
+        document.getElementById('sidebar').classList.remove('open');
+        state.kbIndex = -1;
+        updateKbFocus();
+        return;
+      }
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '/') {
         e.preventDefault();
         document.getElementById('qInput').focus();
+      } else if (e.key === 'j') {
+        const cards = getKbCards();
+        if (!cards.length) return;
+        e.preventDefault();
+        state.kbIndex = Math.min(cards.length - 1, state.kbIndex + 1);
+        updateKbFocus();
+      } else if (e.key === 'k') {
+        const cards = getKbCards();
+        if (!cards.length) return;
+        e.preventDefault();
+        state.kbIndex = Math.max(0, state.kbIndex - 1);
+        updateKbFocus();
+      } else if (e.key === 'Enter' && state.kbIndex >= 0) {
+        const card = getKbCards()[state.kbIndex];
+        const link = card?.querySelector('a.btn-open');
+        if (link) {
+          e.preventDefault();
+          link.click();
+        }
       }
     });
 
@@ -1625,6 +2027,7 @@
     (params.get('platform') || '').split(',').filter(Boolean).forEach(p => state.platforms.add(p.toLowerCase()));
     state.streamer = params.get('streamer') || '';
     state.source = params.get('source') || 'all';
+    state.dateMode = params.get('date_mode') === 'uploaded' ? 'uploaded' : 'recorded';
     state.month = params.get('month') || '';
     state.dateFrom = params.get('from') || '';
     state.dateTo = params.get('to') || '';
@@ -1639,11 +2042,12 @@
     state.view = params.get('view') || 'list';
     document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
     syncChipGroup('#sourceChips', 'source', state.source);
+    syncChipGroup('#dateModeChips', 'datemode', state.dateMode);
     syncChipGroup('#durChips', 'dur', state.dur);
     syncChipGroup('#sizeChips', 'size', state.size);
 
     const initMode = params.get('mode') || 'all';
-    setMode(['all', 'topics', 'recent', 'multi', 'unmapped'].includes(initMode) ? initMode : 'all', false);
+    setMode(['all', 'topics', 'recent', 'multi', 'unmapped', 'stats'].includes(initMode) ? initMode : 'all', false);
     runQuery();
   </script>
 </body>

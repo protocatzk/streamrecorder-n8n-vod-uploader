@@ -406,6 +406,7 @@ def load_and_group_export(
     tid_to_name: dict[int, str] | None = None,
     channel_username: str = "",
     forum_chat_id: str = "",
+    out_topic_titles: dict[int, str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Parst `result.json` und gruppiert mehrteilige Uploads zu `vod_index`-Eintraegen."""
     alias_to_tid = alias_to_tid or {}
@@ -427,7 +428,10 @@ def load_and_group_export(
             if m.get("type") == "service" and m.get("action") == "topic_created":
                 tid = int(m.get("id") or 0)
                 if tid > 0:
-                    forum_topic_names[tid] = str(m.get("title") or "").strip()
+                    title_clean = str(m.get("title") or "").strip()
+                    forum_topic_names[tid] = title_clean
+                    if out_topic_titles is not None and title_clean:
+                        out_topic_titles[tid] = title_clean
                     msg_topic_cache[tid] = tid
         # reply_to-Kette aufloesen
         for m in msgs:
@@ -571,13 +575,16 @@ def import_export(
             if not (row["direct_url"] or "").strip():
                 existing_rec_ids.add(str(row["job_id"]).strip())
 
+    discovered_titles: dict[int, str] = {}
     entries, stats = load_and_group_export(
         export_path,
         alias_to_tid=alias_to_tid,
         tid_to_name=tid_to_name,
         channel_username=channel_username,
         forum_chat_id=forum_chat_id,
+        out_topic_titles=discovered_titles,
     )
+    stats["topic_titles_found"] = len(discovered_titles)
 
     to_write: list[dict[str, Any]] = []
     skipped_existing = 0
@@ -644,6 +651,11 @@ def import_export(
                     ),
                 )
             db._conn.commit()
+            if discovered_titles:
+                target_chat = str(forum_chat_id or (entries[0]["forum_chat_id"] if entries else ""))
+                if target_chat:
+                    for tid, t_title in discovered_titles.items():
+                        db.set_topic_title(target_chat, tid, t_title)
             if rebuild_fts:
                 try:
                     db._conn.execute("INSERT INTO vod_index_fts(vod_index_fts) VALUES('rebuild')")

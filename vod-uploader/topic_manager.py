@@ -235,7 +235,21 @@ class TopicManager:
             del topics[alias]
         if removed:
             self._save_cache()
+            if self.db is not None and hasattr(self.db, "delete_topic_title"):
+                try:
+                    self.db.delete_topic_title(str(chat_key), topic_id)
+                except Exception as e:
+                    logger.warning(f"Konnte Topic-Titel nicht entfernen: {e}")
         return len(removed)
+
+    def set_topic_title(self, chat_key: str, topic_id: int, title: str) -> None:
+        """Speichert den echten Telegram-Topic-Titel in SQLite (topic_meta)."""
+        if self.db is None or not hasattr(self.db, "set_topic_title"):
+            return
+        try:
+            self.db.set_topic_title(str(chat_key), int(topic_id), str(title or ""))
+        except Exception as e:
+            logger.warning(f"Konnte Topic-Titel nicht in SQLite speichern: {e}")
 
     # ---------------------------------------------------------------- Telegram
 
@@ -284,6 +298,7 @@ class TopicManager:
             raise RuntimeError(f"Konnte Topic-ID für '{clean_title}' aus Telegram-Antwort nicht ermitteln.")
 
         logger.info(f"Neues Forum-Topic '{clean_title}' erfolgreich erstellt mit ID {topic_id}.")
+        self.set_topic_title(str(forum_chat_id), topic_id, clean_title)
         return topic_id
 
     async def create_topic(

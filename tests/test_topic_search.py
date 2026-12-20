@@ -313,6 +313,123 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(len(p2["results"]), 1)
             self.assertFalse(p2["has_more"])
 
+    def test_topic_meta_operators_datemode_stats_unmapped_duplicates_and_export(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vod_archive_adv_") as tmpdir:
+            base = Path(tmpdir)
+            db_path = base / "state.db"
+            db = StateDB(str(db_path))
+            db.save_topics({"-10099": {"@alice_old": 10}})
+            # Echter Telegram-Topic-Titel ueberschreibt Alias
+            db.set_topic_title("-10099", 10, "Alice Live-Archiv")
+            db.append_vod_index({
+                "topic_id": 10,
+                "message_id": 101,
+                "message_ids": [101, 102],
+                "streamer": "Alice",
+                "topic_name": "@alice_old",
+                "title": "Late Night GTA RP",
+                "platform": "twitch",
+                "duration": "2:00:00",
+                "size_mb": 2000,
+                "recorded_at": "2026-09-10T20:00:00+00:00",
+                "finished_at": "2026-12-01T01:00:00+00:00",
+                "source": "streamrecorder",
+            })
+            # Potenzielles Cross-Source-Duplikat aus legacy (ungemappt)
+            db.append_vod_index({
+                "topic_id": 0,
+                "message_id": 501,
+                "message_ids": [501],
+                "streamer": "Alice",
+                "topic_name": "Alice",
+                "title": "Late Night GTA RP",
+                "platform": "twitch",
+                "duration": "2:01:00",
+                "size_mb": 1950,
+                "recorded_at": "2026-09-10T21:00:00+00:00",
+                "finished_at": "2026-09-10T23:00:00+00:00",
+                "source": "legacy",
+                "direct_url": "https://t.me/c/3708809644/501",
+            })
+            db.append_vod_index({
+                "topic_id": 0,
+                "message_id": 601,
+                "message_ids": [601],
+                "streamer": "Bob",
+                "topic_name": "Bob",
+                "title": "Cooking Special",
+                "platform": "youtube",
+                "duration": "30:00",
+                "size_mb": 400,
+                "recorded_at": "2026-11-05T10:00:00+00:00",
+                "finished_at": "2026-11-05T11:00:00+00:00",
+                "source": "rss",
+                "direct_url": "https://t.me/c/3708809644/601",
+            })
+            db.close()
+
+            mod = _load_topic_search({
+                "FORUM_CHAT_ID": "-10099",
+                "STATE_DB_FILE": str(db_path),
+                "TOPICS_CACHE_FILE": str(base / "missing.json"),
+                "VOD_INDEX_FILE": str(base / "missing.jsonl"),
+                "JOBS_FILE": str(base / "missing.json"),
+            })
+            mod.INDEX.refresh_if_needed()
+
+            # Echter Topic-Titel gewinnt vor Alias
+            sr_res = mod.INDEX.search_vods("", source="streamrecorder")
+            self.assertEqual(sr_res["results"][0]["topic_display_name"], "Alice Live-Archiv")
+            # Quellen-Facetten bleiben auch bei aktivem source-Filter vollstaendig
+            self.assertEqual(sr_res["facets"]["sources"], {"streamrecorder": 1, "rss": 1, "legacy": 1})
+            self.assertEqual(sr_res["archive"]["unmapped_count"], 2)
+
+            # Erweiterte Suchoperatoren
+            self.assertEqual(mod.INDEX.search_vods('"Late Night" -legacy')["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods('"Late Night" -source')["total"], 2)
+            self.assertEqual(mod.INDEX.search_vods('platform:twitch parts>1')["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods('source:sr')["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods('streamer:bob')["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods('"Cooking Special" -bob')["total"], 0)
+
+            # date_mode recorded vs uploaded
+            self.assertEqual(mod.INDEX.search_vods("", month="2026-12", date_mode="recorded")["total"], 0)
+            self.assertEqual(mod.INDEX.search_vods("", month="2026-12", date_mode="uploaded")["total"], 1)
+
+            # Stats / Unmapped / Duplicates
+            stats = mod.INDEX.get_stats()
+            self.assertEqual(stats["archive"]["total_vods"], 3)
+            self.assertEqual(stats["archive"]["unmapped_count"], 2)
+            self.assertEqual(len(stats["platforms"]), 2)
+
+            unmapped = mod.INDEX.get_unmapped_report()
+            self.assertEqual(unmapped["total_unmapped_vods"], 2)
+            alice_un = next(r for r in unmapped["results"] if r["key"] == "alice")
+            self.assertIsNotNone(alice_un["suggested_topic"])
+            self.assertEqual(alice_un["suggested_topic"]["topic_id"], 10)
+
+            dups = mod.INDEX.get_duplicates_report()
+            self.assertEqual(dups["total_pairs"], 1)
+            self.assertEqual(dups["cross_source_pairs"], 1)
+
+            # CLI archive_tools: set-title + map-alias + unmapped + duplicates
+            sys.path.insert(0, str(REPO_ROOT / "scripts"))
+            import archive_tools  # noqa: E402
+            db2 = StateDB(str(db_path))
+            try:
+                mapped = archive_tools.cmd_map_alias(db2, chat_id="-10099", alias="Alice", topic_id=10)
+                self.assertEqual(mapped["updated_vods"], 1)
+                archive_tools.cmd_set_title(db2, chat_id="-10099", topic_id=10, title="Alice Umbenannt")
+                self.assertEqual(db2.load_topic_titles("-10099")["-10099"][10], "Alice Umbenannt")
+                cli_dups = archive_tools.cmd_duplicates(db2)
+                self.assertEqual(cli_dups["total_pairs"], 1)
+            finally:
+                db2.close()
+
+            # Nach map-alias reload: nur noch 1 ungemapptes VOD (Bob)
+            mod.INDEX.refresh_if_needed()
+            self.assertEqual(mod.INDEX.get_unmapped_report()["total_unmapped_vods"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

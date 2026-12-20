@@ -160,6 +160,14 @@ class StateDB:
                 PRIMARY KEY (forum_chat_id, topic_id)
             );
 
+            CREATE TABLE IF NOT EXISTS topic_meta (
+                chat_id TEXT NOT NULL,
+                topic_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (chat_id, topic_id)
+            );
+
             CREATE TABLE IF NOT EXISTS kv_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -694,6 +702,52 @@ class StateDB:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def load_topic_titles(self, chat_id: Optional[str] = None) -> Dict[str, Dict[int, str]]:
+        result: Dict[str, Dict[int, str]] = {}
+        with self._lock:
+            if chat_id:
+                rows = self._conn.execute(
+                    "SELECT chat_id, topic_id, title FROM topic_meta WHERE chat_id = ?",
+                    (str(chat_id),),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT chat_id, topic_id, title FROM topic_meta"
+                ).fetchall()
+            for row in rows:
+                title = str(row["title"] or "").strip()
+                tid = int(row["topic_id"])
+                if tid > 0 and title:
+                    result.setdefault(str(row["chat_id"]), {})[tid] = title
+        return result
+
+    def set_topic_title(self, chat_id: str, topic_id: int, title: str) -> None:
+        clean_title = str(title or "").strip()[:128]
+        tid = int(topic_id)
+        if not clean_title or tid <= 0:
+            return
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO topic_meta (chat_id, topic_id, title, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id, topic_id) DO UPDATE SET
+                    title = excluded.title,
+                    updated_at = excluded.updated_at
+                """,
+                (str(chat_id), tid, clean_title, _utcnow()),
+            )
+            self._conn.commit()
+
+    def delete_topic_title(self, chat_id: str, topic_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM topic_meta WHERE chat_id = ? AND topic_id = ?",
+                (str(chat_id), int(topic_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     # ------------------------------------------------------- Topic index pins
 
