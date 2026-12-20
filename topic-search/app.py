@@ -1277,96 +1277,6 @@ class SearchIndex:
             "results": out,
         }
 
-    def get_duplicates_report(
-        self,
-        *,
-        limit: int = 100,
-        window_hours: float = 24.0,
-        duration_tolerance_sec: float = 180.0,
-    ) -> dict[str, Any]:
-        by_streamer: dict[str, list[dict[str, Any]]] = {}
-        for v in self._all_vods:
-            s_norm = normalize_key(v.get("streamer") or v.get("topic_name") or "")
-            if not s_norm or len(s_norm) < 2:
-                continue
-            by_streamer.setdefault(s_norm, []).append(v)
-
-        window_sec = max(3600.0, float(window_hours) * 3600.0)
-        groups: list[dict[str, Any]] = []
-        seen_pairs: set[tuple[tuple[int, int], tuple[int, int]]] = set()
-
-        for s_norm, items in by_streamer.items():
-            if len(items) < 2:
-                continue
-            dated = []
-            for it in items:
-                ts = _iso_to_epoch(it.get("recorded_at") or it.get("finished_at") or "")
-                if ts > 0:
-                    dated.append((ts, it))
-            dated.sort(key=lambda pair: pair[0])
-            for i in range(len(dated)):
-                ts_a, a = dated[i]
-                id_a = (int(a["topic_id"]), int(a["message_id"]))
-                for j in range(i + 1, len(dated)):
-                    ts_b, b = dated[j]
-                    if ts_b - ts_a > window_sec:
-                        break
-                    id_b = (int(b["topic_id"]), int(b["message_id"]))
-                    pair_key = (id_a, id_b) if id_a < id_b else (id_b, id_a)
-                    if pair_key in seen_pairs:
-                        continue
-                    dur_a = float(a.get("duration_sec") or 0.0)
-                    dur_b = float(b.get("duration_sec") or 0.0)
-                    sz_a = float(a.get("size_mb_num") or 0.0)
-                    sz_b = float(b.get("size_mb_num") or 0.0)
-                    dur_ok = dur_a > 0 and dur_b > 0 and abs(dur_a - dur_b) <= duration_tolerance_sec
-                    sz_ok = sz_a > 0 and sz_b > 0 and (abs(sz_a - sz_b) / max(sz_a, sz_b)) <= 0.15
-                    title_a = normalize_key(a.get("title") or "")
-                    title_b = normalize_key(b.get("title") or "")
-                    same_title = bool(title_a and title_b and title_a == title_b)
-                    if not (dur_ok or (same_title and (sz_ok or abs(ts_b - ts_a) <= 7200))):
-                        continue
-                    seen_pairs.add(pair_key)
-                    cross_source = (a.get("source") or "") != (b.get("source") or "")
-                    groups.append({
-                        "streamer": a.get("streamer") or b.get("streamer") or s_norm,
-                        "cross_source": cross_source,
-                        "diff_hours": round(abs(ts_b - ts_a) / 3600.0, 1),
-                        "diff_sec": round(abs(dur_a - dur_b), 0) if (dur_a > 0 and dur_b > 0) else None,
-                        "a": {
-                            "topic_id": a["topic_id"],
-                            "message_id": a["message_id"],
-                            "title": a.get("title") or "VOD",
-                            "platform": a.get("platform") or "",
-                            "source": a.get("source") or "",
-                            "date_ymd": a.get("date_ymd") or "",
-                            "duration": a.get("duration") or "",
-                            "size_mb": a.get("size_mb"),
-                            "url": a.get("url") or "",
-                        },
-                        "b": {
-                            "topic_id": b["topic_id"],
-                            "message_id": b["message_id"],
-                            "title": b.get("title") or "VOD",
-                            "platform": b.get("platform") or "",
-                            "source": b.get("source") or "",
-                            "date_ymd": b.get("date_ymd") or "",
-                            "duration": b.get("duration") or "",
-                            "size_mb": b.get("size_mb"),
-                            "url": b.get("url") or "",
-                        },
-                    })
-
-        groups.sort(key=lambda g: (0 if g["cross_source"] else 1, g["a"]["date_ymd"] or ""), reverse=False)
-        groups.sort(key=lambda g: g["a"]["date_ymd"] or "", reverse=True)
-        groups.sort(key=lambda g: 0 if g["cross_source"] else 1)
-        cross_count = sum(1 for g in groups if g["cross_source"])
-        return {
-            "total_pairs": len(groups),
-            "cross_source_pairs": cross_count,
-            "results": groups[:max(1, min(500, limit))],
-        }
-
     def get_stats(self, date_mode: str = "recorded") -> dict[str, Any]:
         dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
         plat_stats: dict[str, dict[str, Any]] = {}
@@ -1694,28 +1604,6 @@ async def handle_unmapped(request: web.Request) -> web.Response:
     return web.json_response(INDEX.get_unmapped_report(limit=limit))
 
 
-async def handle_duplicates(request: web.Request) -> web.Response:
-    try:
-        limit = max(1, min(500, int(request.query.get("limit", "100"))))
-    except ValueError:
-        limit = 100
-    try:
-        window_hours = max(1.0, min(168.0, float(request.query.get("window_hours", "24"))))
-    except ValueError:
-        window_hours = 24.0
-    try:
-        dur_tol = max(30.0, min(1800.0, float(request.query.get("dur_tol", "180"))))
-    except ValueError:
-        dur_tol = 180.0
-    return web.json_response(
-        INDEX.get_duplicates_report(
-            limit=limit,
-            window_hours=window_hours,
-            duration_tolerance_sec=dur_tol,
-        )
-    )
-
-
 async def handle_recent_vods(request: web.Request) -> web.Response:
     platform = request.query.get("platform", "")
     date_from = request.query.get("from", "")
@@ -1775,8 +1663,6 @@ def create_app() -> web.Application:
     app.router.add_get("/search/api/stats", handle_stats)
     app.router.add_get("/api/unmapped", handle_unmapped)
     app.router.add_get("/search/api/unmapped", handle_unmapped)
-    app.router.add_get("/api/duplicates", handle_duplicates)
-    app.router.add_get("/search/api/duplicates", handle_duplicates)
     app.router.add_get("/feed/filter.xml", handle_filter_feed)
     app.router.add_get("/search/feed/filter.xml", handle_filter_feed)
     app.router.add_get("/feed/recent.xml", handle_recent_feed)

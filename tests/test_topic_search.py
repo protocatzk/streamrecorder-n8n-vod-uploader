@@ -396,7 +396,7 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(mod.INDEX.search_vods("", month="2026-12", date_mode="recorded")["total"], 0)
             self.assertEqual(mod.INDEX.search_vods("", month="2026-12", date_mode="uploaded")["total"], 1)
 
-            # Stats / Unmapped / Duplicates
+            # Stats / Unmapped
             stats = mod.INDEX.get_stats()
             self.assertEqual(stats["archive"]["total_vods"], 3)
             self.assertEqual(stats["archive"]["unmapped_count"], 2)
@@ -407,10 +407,6 @@ class TopicSearchTests(unittest.TestCase):
             alice_un = next(r for r in unmapped["results"] if r["key"] == "alice")
             self.assertIsNotNone(alice_un["suggested_topic"])
             self.assertEqual(alice_un["suggested_topic"]["topic_id"], 10)
-
-            dups = mod.INDEX.get_duplicates_report()
-            self.assertEqual(dups["total_pairs"], 1)
-            self.assertEqual(dups["cross_source_pairs"], 1)
 
             # CLI archive_tools: set-title + map-alias + unmapped + duplicates
             sys.path.insert(0, str(REPO_ROOT / "scripts"))
