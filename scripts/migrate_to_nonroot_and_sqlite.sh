@@ -207,11 +207,13 @@ done
 
 # Hinweis fuer read-only Cookie-Verzeichnis (wird nicht automatisch veraendert).
 if [[ -d "$VOD_DIR/ytdlp" ]]; then
-  UNREADABLE="$(find "$VOD_DIR/ytdlp" -type f ! -perm -o=r 2>/dev/null | wc -l | tr -d ' ')"
+  UNREADABLE="$(find "$VOD_DIR/ytdlp" -type f \
+    ! \( \( -uid "$APP_UID" -perm -u=r \) -o \( -gid "$APP_GID" -perm -g=r \) -o -perm -o=r \) \
+    2>/dev/null | wc -l | tr -d ' ')"
   if [[ "$UNREADABLE" -gt 0 ]]; then
-    warn "$UNREADABLE Datei(en) in $VOD_DIR/ytdlp sind nicht world-readable (fuer Non-Root evtl. 'chmod a+r' oder passende GID pruefen)."
+    warn "$UNREADABLE Datei(en) in $VOD_DIR/ytdlp sind fuer UID:GID ${APP_UID}:${APP_GID} evtl. nicht lesbar (Gruppe ${APP_GID} mit chmod 640 empfohlen)."
   else
-    ok "ytdlp-Cookie-Dateien sind lesbar."
+    ok "ytdlp-Cookie-Dateien sind fuer UID:GID ${APP_UID}:${APP_GID} lesbar."
   fi
 fi
 
