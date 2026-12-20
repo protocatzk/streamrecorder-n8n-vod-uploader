@@ -561,6 +561,7 @@ body {
 }
 
 .status-dot-ok { background: var(--emerald); box-shadow: 0 0 6px rgba(16, 185, 129, 0.5); }
+.status-dot-live { background: var(--amber); box-shadow: 0 0 6px rgba(245, 158, 11, 0.6); animation: pulse 1.6s ease-in-out infinite; }
 .status-dot-err { background: var(--rose); box-shadow: 0 0 6px rgba(244, 63, 94, 0.5); }
 .status-dot-idle { background: #52525b; }
 

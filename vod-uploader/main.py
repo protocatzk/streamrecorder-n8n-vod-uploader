@@ -139,6 +139,9 @@ RSS_BOT_PAUSE_SECONDS = int(os.getenv('RSS_BOT_PAUSE_SECONDS', '3600'))
 RSS_LIVE_MAX_AGE_DAYS = int(os.getenv('RSS_LIVE_MAX_AGE_DAYS', '7'))
 RSS_RETRY_MAX_AGE_DAYS = int(os.getenv('RSS_RETRY_MAX_AGE_DAYS', '30'))
 RSS_MAX_RETRIES_PER_POLL = int(os.getenv('RSS_MAX_RETRIES_PER_POLL', '3'))
+RSS_ITEM_TIMEOUT_SECONDS = max(60, int(os.getenv('RSS_ITEM_TIMEOUT_SECONDS', '5400')))
+RSS_PROBE_TIMEOUT_SECONDS = max(15, int(os.getenv('RSS_PROBE_TIMEOUT_SECONDS', '180')))
+RSS_POLL_TIMEOUT_SECONDS = max(30, int(os.getenv('RSS_POLL_TIMEOUT_SECONDS', '300')))
 
 # --- Streamrecorder Poller (n8n-Ersatz, Issue #9) ---
 STREAMRECORDER_ENABLED = os.getenv('STREAMRECORDER_ENABLED', 'false').lower() in ('true', '1', 'yes')
@@ -532,28 +535,93 @@ async def _force_cancel_later(key: str) -> None:
         pass
 
 
-def request_job_cancel(key: str) -> str:
+def _is_rss_job(key: str) -> bool:
+    if str(key or "").startswith("rss"):
+        return True
+    if state.active_job and state.active_job.get("key") == key:
+        return str(state.active_job.get("source") or "").lower() == "rss"
+    record = JOB_STORE.get(key)
+    if record is not None:
+        return str((record.get("payload") or {}).get("source") or "").lower() == "rss"
+    return False
+
+
+def _abort_rss_socket_if_needed(key: str) -> None:
+    if not _is_rss_job(key):
+        return
+    try:
+        asyncio.get_running_loop().create_task(rss_archiver.notube.close())
+    except (RuntimeError, NameError):
+        pass
+
+
+def _cleanup_orphaned_job(key: str) -> None:
+    state.job_active.discard(key)
+    state.job_running.discard(key)
+    state.job_tasks.pop(key, None)
+    state.job_cancel_requested.pop(key, None)
+    timer = state.job_cancel_timers.pop(key, None)
+    if timer is not None:
+        timer.cancel()
+    pending_event = state.job_events.pop(key, None)
+    if pending_event is not None:
+        pending_event.set()
+    if state.active_job and state.active_job.get("key") == key:
+        state.active_job = None
+
+
+def request_job_cancel(key: str, *, force: bool = False) -> str:
     """Fordert den Abbruch eines laufenden oder wartenden Jobs an.
 
     Wartende Jobs werden direkt gecancelt (sie halten noch keine Ressourcen),
-    laufende Jobs kooperativ ueber Checkpoints plus Gnadenfrist.
+    laufende Jobs kooperativ ueber Checkpoints plus Gnadenfrist. Mit `force=True`
+    (oder nach Ablauf der Gnadenfrist bei erneutem Aufruf) wird sofort hart
+    abgebrochen und haengende notube-Sockets geschlossen.
     """
+    now = time.time()
+    task = state.job_tasks.get(key)
     if is_cancel_requested(key):
+        elapsed = now - float(state.job_cancel_requested.get(key) or now)
+        if task is None or task.done():
+            record = JOB_STORE.get(key)
+            if record is not None:
+                JOB_STORE.complete(key, remember=False)
+                remember_cancelled(key)
+            _cleanup_orphaned_job(key)
+            return "cancelled"
+        if force or elapsed >= CANCEL_FORCE_AFTER:
+            logger.warning(f"[{key}] Erzwungener Abbruch angefordert (nach {elapsed:.0f}s).")
+            _abort_rss_socket_if_needed(key)
+            task.cancel()
+            return "force_cancelling"
         return "already_requested"
 
-    task = state.job_tasks.get(key)
-    if task is None:
+    if task is None or task.done():
         record = JOB_STORE.get(key)
+        had_state = (
+            record is not None
+            or key in state.job_running
+            or key in state.job_active
+            or (state.active_job and state.active_job.get("key") == key)
+        )
+        if not had_state:
+            return "not_found"
         if record is not None:
             JOB_STORE.complete(key, remember=False)
             remember_cancelled(key)
-            return "cancelled"
-        return "not_found"
+        _cleanup_orphaned_job(key)
+        return "cancelled"
 
-    state.job_cancel_requested[key] = time.time()
+    state.job_cancel_requested[key] = now
     if state.active_job and state.active_job.get("key") == key:
-        state.active_job["stage_label"] = "Abbruch angefordert…"
+        state.active_job["stage_label"] = "Erzwungener Abbruch…" if force else "Abbruch angefordert…"
         state.active_job["stage"] = "cancelling"
+
+    if force:
+        logger.warning(f"[{key}] Erzwungener Abbruch sofort ausgeloest.")
+        _abort_rss_socket_if_needed(key)
+        task.cancel()
+        return "force_cancelling"
 
     if key in state.job_active:
         logger.info(f"[{key}] Abbruch angefordert (Job laeuft).")
@@ -749,7 +817,10 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             except (TypeError, ValueError):
                 pass
             try:
-                await delete_client.delete_messages(target_chat, uploaded_message_ids)
+                await asyncio.wait_for(
+                    delete_client.delete_messages(target_chat, uploaded_message_ids),
+                    timeout=15.0,
+                )
                 deleted = len(uploaded_message_ids)
                 logger.info(
                     f"[{job_id}] {deleted} bereits gesendete Telegram-Teile gelöscht."
@@ -757,7 +828,10 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             except Exception as delete_err:
                 if state.telegram_client is not None and delete_client is not state.telegram_client:
                     try:
-                        await state.telegram_client.delete_messages(target_chat, uploaded_message_ids)
+                        await asyncio.wait_for(
+                            state.telegram_client.delete_messages(target_chat, uploaded_message_ids),
+                            timeout=15.0,
+                        )
                         deleted = len(uploaded_message_ids)
                         logger.info(
                             f"[{job_id}] {deleted} bereits gesendete Telegram-Teile per Bot-Fallback gelöscht."
@@ -1579,7 +1653,15 @@ async def archive_rss_item(item: RssItem) -> dict:
         "forum_chat_id": RSS_ARCHIVE_FORUM_CHAT_ID or DEFAULT_FORUM_CHAT_ID,
         "topic_name": item.channel if RSS_TOPIC_PER_FEED else None,
     }
-    payload, status = await asyncio.create_task(process_job(job_data))
+    job_key = JOB_STORE.key_for(job_data)
+    job_task = asyncio.create_task(process_job(job_data, job_key=job_key))
+    try:
+        payload, status = await job_task
+    except asyncio.CancelledError:
+        request_job_cancel(job_key, force=True)
+        if not job_task.done():
+            job_task.cancel()
+        raise
 
     if status == 202 and payload.get("status") == "duplicate":
         key = payload.get("key") or JOB_STORE.key_for(job_data)
@@ -1630,6 +1712,9 @@ rss_archiver = RssArchiver(
     live_max_age_days=RSS_LIVE_MAX_AGE_DAYS,
     retry_max_age_days=RSS_RETRY_MAX_AGE_DAYS,
     max_retries_per_poll=RSS_MAX_RETRIES_PER_POLL,
+    item_timeout_seconds=RSS_ITEM_TIMEOUT_SECONDS,
+    probe_timeout_seconds=RSS_PROBE_TIMEOUT_SECONDS,
+    poll_timeout_seconds=RSS_POLL_TIMEOUT_SECONDS,
     on_cookie_alert=send_cookie_alert,
     db=STATE_DB,
 )
@@ -1854,11 +1939,27 @@ async def handle_rss_status(request):
     return web.json_response(rss_archiver.status())
 
 
+def _cancel_active_rss_jobs() -> list[str]:
+    cancelled: list[str] = []
+    candidate_keys: set[str] = set()
+    if state.active_job and str(state.active_job.get("source") or "").lower() == "rss":
+        if state.active_job.get("key"):
+            candidate_keys.add(str(state.active_job["key"]))
+    for key in list(state.job_tasks):
+        if _is_rss_job(key):
+            candidate_keys.add(key)
+    for key in candidate_keys:
+        res = request_job_cancel(key, force=True)
+        if res != "not_found":
+            cancelled.append(key)
+    return cancelled
+
+
 async def handle_rss_check(request):
     auth_err = check_rss_auth(request)
     if auth_err is not None:
         return auth_err
-    if not RSS_ENABLED:
+    if not rss_archiver.enabled:
         return web.json_response({"status": "disabled"}, status=503)
     started = rss_archiver.trigger()
     return web.json_response(
@@ -1871,7 +1972,7 @@ async def handle_rss_backfill(request):
     auth_err = check_rss_auth(request)
     if auth_err is not None:
         return auth_err
-    if not RSS_ENABLED:
+    if not rss_archiver.enabled:
         return web.json_response({"status": "disabled"}, status=503)
     try:
         limit = int(request.query.get("limit", "10"))
@@ -1885,18 +1986,61 @@ async def handle_rss_backfill(request):
     )
 
 
+async def handle_rss_toggle(request):
+    """Schaltet den RSS-Poller zur Laufzeit persistent ein oder aus."""
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+
+    if "enabled" in data:
+        target = data["enabled"] is True or str(data["enabled"]).strip().lower() in ("true", "1", "yes", "on")
+    else:
+        target = not rss_archiver.enabled
+    abort_active = data.get("abort_active", True)
+    abort_active = abort_active is True or str(abort_active).strip().lower() in ("true", "1", "yes")
+
+    result = rss_archiver.set_enabled(target, abort_active=abort_active)
+    cancelled_jobs: list[str] = []
+    if not target and abort_active:
+        cancelled_jobs = _cancel_active_rss_jobs()
+    return web.json_response({
+        "status": "ok",
+        **result,
+        "cancelled_jobs": cancelled_jobs,
+    })
+
+
+async def handle_rss_abort(request):
+    """Bricht haengenden RSS-Poll / laufendes RSS-Item sowie zugehoerige Jobs sofort ab."""
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    res = rss_archiver.abort_current()
+    cancelled_jobs = _cancel_active_rss_jobs()
+    return web.json_response({
+        "status": "ok",
+        **res,
+        "cancelled_jobs": cancelled_jobs,
+    })
+
+
 async def handle_rss_retry_reset(request):
     """Setzt den Retry-Backoff zurueck (z. B. nach einem Cookie-Wechsel)."""
     if not get_authed_session(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
-    if not RSS_ENABLED:
-        return web.json_response({"status": "disabled"}, status=503)
     reset = rss_archiver.reset_retries()
-    started = rss_archiver.trigger()
+    started = rss_archiver.trigger() if rss_archiver.enabled else False
     return web.json_response({
         "status": "ok",
         "reset": reset,
         "poll_started": started,
+        "enabled": rss_archiver.enabled,
     })
 
 
@@ -1975,7 +2119,8 @@ async def handle_job_cancel(request):
             status=404,
         )
 
-    result = request_job_cancel(key)
+    force = data.get("force") is True or str(data.get("force", "")).strip().lower() in ("true", "1", "yes")
+    result = request_job_cancel(key, force=force)
     if result == "not_found":
         return web.json_response(
             {"error": "Job nicht gefunden", "status": "not_found", "key": key},
@@ -2578,12 +2723,12 @@ async def on_startup(app):
                 exc_info=True,
             )
 
-    if RSS_ENABLED:
+    if rss_archiver.enabled:
         rss_archiver.start()
         logger.info(
             "RSS-Archiv aktiviert (OPML: %s, Feed-URLs: %d, Feed-Filter: %s, Intervall: %ss, "
-            "Retries: %s, Retry-Backoff: %ss-%ss, Live-Recheck: %ss, Download: notube.cc "
-            "(Format: %s), Cookies: %s).",
+            "Retries: %s, Retry-Backoff: %ss-%ss, Live-Recheck: %ss, Item-Timeout: %ss, "
+            "Probe-Timeout: %ss, Download: notube.cc (Format: %s), Cookies: %s).",
             RSS_OPML_FILE or "-",
             len(RSS_FEED_URLS),
             ", ".join(RSS_FEED_TITLES) if RSS_FEED_TITLES else "alle Feeds",
@@ -2592,11 +2737,13 @@ async def on_startup(app):
             RSS_RETRY_BASE_SECONDS,
             RSS_RETRY_MAX_DELAY_SECONDS,
             RSS_LIVE_RECHECK_SECONDS,
+            RSS_ITEM_TIMEOUT_SECONDS,
+            RSS_PROBE_TIMEOUT_SECONDS,
             NOTUBE_FORMAT,
             NOTUBE_COOKIES_FILE or "-",
         )
     else:
-        logger.info("RSS-Archiv ist deaktiviert (RSS_ENABLED=false).")
+        logger.info("RSS-Archiv ist deaktiviert.")
 
     if STREAMRECORDER_ENABLED:
         streamrecorder_poller.start()
@@ -2744,6 +2891,8 @@ def create_app():
     app.router.add_get('/rss/status', handle_rss_status)
     app.router.add_post('/rss/backfill', handle_rss_backfill)
     app.router.add_post('/rss/retry', handle_rss_retry_reset)
+    app.router.add_post('/rss/toggle', handle_rss_toggle)
+    app.router.add_post('/rss/abort', handle_rss_abort)
     app.router.add_get('/streamrecorder/status', handle_streamrecorder_status)
     app.router.add_post('/streamrecorder/check', handle_streamrecorder_check)
     app.router.add_post('/topics/index/refresh', handle_topic_index_refresh)
@@ -2754,6 +2903,8 @@ def create_app():
     app.router.add_get('/voduploader/rss/status', handle_rss_status)
     app.router.add_post('/voduploader/rss/backfill', handle_rss_backfill)
     app.router.add_post('/voduploader/api/rss/retry', handle_rss_retry_reset)
+    app.router.add_post('/voduploader/api/rss/toggle', handle_rss_toggle)
+    app.router.add_post('/voduploader/api/rss/abort', handle_rss_abort)
     app.router.add_get('/voduploader/api/streamrecorder/status', handle_streamrecorder_status)
     app.router.add_post('/voduploader/api/streamrecorder/check', handle_streamrecorder_check)
     app.router.add_post('/voduploader/api/topics/index/refresh', handle_topic_index_refresh)

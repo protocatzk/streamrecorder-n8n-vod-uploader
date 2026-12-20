@@ -424,12 +424,18 @@ class NotubeClient:
 
     # ---------------------------------------------------------------- Servers
 
-    async def _pick_server(self) -> int:
+    async def _pick_server(
+        self,
+        cancel_check: Callable[[], None] | None = None,
+        max_checks: int = 6,
+    ) -> int:
         candidates: list[int] = []
         if self._last_good_server is not None:
             candidates.append(self._last_good_server)
         candidates.extend(server for server in self._server_order if server not in candidates)
-        for server in candidates:
+        for server in candidates[:max(1, int(max_checks))]:
+            if cancel_check is not None:
+                cancel_check()
             if await self._server_alive(server):
                 self._last_good_server = server
                 return server
@@ -451,13 +457,21 @@ class NotubeClient:
 
     # --------------------------------------------------------------- Resolve
 
-    async def resolve(self, url: str) -> NotubeDownload:
+    async def resolve(
+        self,
+        url: str,
+        cancel_check: Callable[[], None] | None = None,
+    ) -> NotubeDownload:
+        if cancel_check is not None:
+            cancel_check()
         await self.ensure_subscription()
         last_error: Exception | None = None
         for _attempt in range(3):
-            server = await self._pick_server()
+            if cancel_check is not None:
+                cancel_check()
+            server = await self._pick_server(cancel_check=cancel_check)
             try:
-                return await self._resolve_on(server, url)
+                return await self._resolve_on(server, url, cancel_check=cancel_check)
             except NotubeBusyError as exc:
                 last_error = exc
                 self._last_good_server = None
@@ -539,11 +553,21 @@ class NotubeClient:
     def captcha_configured(self) -> bool:
         return bool(self.captcha_provider and self.captcha_api_key)
 
-    async def _resolve_on(self, server: int, url: str, allow_captcha: bool = True) -> NotubeDownload:
+    async def _resolve_on(
+        self,
+        server: int,
+        url: str,
+        allow_captcha: bool = True,
+        cancel_check: Callable[[], None] | None = None,
+    ) -> NotubeDownload:
+        if cancel_check is not None:
+            cancel_check()
         fmt = self.format_for(url)
         subscribed = "true" if self._plus else "false"
 
         info = await self._recover_weight(server, url)
+        if cancel_check is not None:
+            cancel_check()
         token = str(info.get("token") or "")
         name = str(info.get("name_mp4") or "").strip() or "video.mp4"
         try:
@@ -566,6 +590,8 @@ class NotubeClient:
             },
             timeout=self.request_timeout,
         )
+        if cancel_check is not None:
+            cancel_check()
 
         retour, file_token = self._parse_recover_file(raw_file, token)
         if retour == "challenge":
@@ -573,8 +599,12 @@ class NotubeClient:
                 raise NotubeChallengeError(
                     "notube: Cloudflare-Captcha (Turnstile) erforderlich"
                 )
-            await self._solve_turnstile(server, raw_file, url, fmt, name, subscribed)
-            return await self._resolve_on(server, url, allow_captcha=False)
+            await self._solve_turnstile(
+                server, raw_file, url, fmt, name, subscribed, cancel_check=cancel_check
+            )
+            return await self._resolve_on(
+                server, url, allow_captcha=False, cancel_check=cancel_check
+            )
         if retour == "busy":
             raise NotubeBusyError("notube-Server meldet HS")
         if retour == "limit":
@@ -593,11 +623,15 @@ class NotubeClient:
                 {"token": file_token},
                 timeout=self.request_timeout,
             )
+            if cancel_check is not None:
+                cancel_check()
 
         _final_url, page = await self._get(
             f"https://notube.cc/{self.lang}/download?token={file_token}",
             timeout=180,
         )
+        if cancel_check is not None:
+            cancel_check()
         match = _DOWNLOAD_LINK_RE.search(html.unescape(page))
         if not match:
             if "plus" in page.lower() and "download" not in page.lower():
@@ -650,7 +684,12 @@ class NotubeClient:
         except aiohttp.ClientError as exc:
             raise NotubeChallengeError(f"Captcha-Dienst nicht erreichbar: {exc}") from exc
 
-    async def _captcha_token(self, sitekey: str, pageurl: str) -> str:
+    async def _captcha_token(
+        self,
+        sitekey: str,
+        pageurl: str,
+        cancel_check: Callable[[], None] | None = None,
+    ) -> str:
         provider = (self.captcha_provider or "").lower()
         key = self.captcha_api_key or ""
         if provider in ("2captcha", "twocaptcha", "2captcha.com"):
@@ -672,7 +711,11 @@ class NotubeClient:
                 raise NotubeChallengeError(f"2Captcha: {started.get('request') or raw[:200]}")
             task_id = str(started.get("request"))
             for _ in range(36):
+                if cancel_check is not None:
+                    cancel_check()
                 await asyncio.sleep(5)
+                if cancel_check is not None:
+                    cancel_check()
                 raw = await self._get_external(
                     "https://2captcha.com/res.php",
                     {
@@ -718,7 +761,11 @@ class NotubeClient:
             if not task_id:
                 raise NotubeChallengeError(f"CapSolver: kein taskId: {raw[:200]}")
             for _ in range(36):
+                if cancel_check is not None:
+                    cancel_check()
                 await asyncio.sleep(5)
+                if cancel_check is not None:
+                    cancel_check()
                 raw = await self._post_external(
                     "https://api.capsolver.com/getTaskResult",
                     json_data={"clientKey": key, "taskId": task_id},
@@ -751,6 +798,7 @@ class NotubeClient:
         fmt: str,
         name: str,
         subscribed: str,
+        cancel_check: Callable[[], None] | None = None,
     ) -> None:
         match = _TURNSTILE_SITEKEY_RE.search(challenge_html or "")
         if not match:
@@ -760,7 +808,7 @@ class NotubeClient:
         sitekey = match.group(1)
         pageurl = f"https://s{server}.notube.cc/recover_file.php"
         logger.info("notube: loese Cloudflare-Turnstile ueber %s...", self.captcha_provider)
-        token = await self._captcha_token(sitekey, pageurl)
+        token = await self._captcha_token(sitekey, pageurl, cancel_check=cancel_check)
         result = await self._post(
             f"https://s{server}.notube.cc/recover_file.php",
             {

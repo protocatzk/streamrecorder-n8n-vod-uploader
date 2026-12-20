@@ -108,7 +108,7 @@ function renderActiveJob(job) {
 
       <div class="job-actions">
         ${job.stage === 'cancelling'
-          ? '<button type="button" class="btn btn-danger" disabled>Abbruch läuft…</button>'
+          ? `<button type="button" class="btn btn-danger" data-force-cancel-key="${escapeHtml(job.key || '')}">Abbruch erzwingen</button>`
           : `<button type="button" class="btn btn-danger" data-cancel-key="${escapeHtml(job.key || '')}">Job abbrechen</button>`}
       </div>
     </div>
@@ -140,9 +140,12 @@ function renderQueue(queue) {
   `).join('');
 }
 
-async function cancelJob(key, btn) {
+async function cancelJob(key, btn, force = false) {
   if (!key) return;
-  if (!confirm('Job wirklich abbrechen?\nBereits nach Telegram hochgeladene Teile werden wieder gelöscht.')) {
+  const prompt = force
+    ? 'Abbruch sofort erzwingen?\nDer laufende Task und offene notube-Verbindungen werden hart getrennt.'
+    : 'Job wirklich abbrechen?\nBereits nach Telegram hochgeladene Teile werden wieder gelöscht.';
+  if (!confirm(prompt)) {
     return;
   }
   const original = btn ? btn.innerText : '';
@@ -154,14 +157,18 @@ async function cancelJob(key, btn) {
     const res = await fetch('/voduploader/api/jobs/cancel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key }),
+      body: JSON.stringify({ key, force }),
     });
     if (res.status === 401) {
       window.location.href = '/voduploader';
       return;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    showToast('Abbruch angefordert.', 'warn');
+    const data = await res.json().catch(() => ({}));
+    showToast(
+      data.status === 'force_cancelling' ? 'Erzwungener Abbruch ausgelöst.' : 'Abbruch angefordert.',
+      'warn'
+    );
     setTimeout(refreshStatus, 500);
   } catch (e) {
     if (btn) {
@@ -253,11 +260,62 @@ function renderLogs(logs) {
   }
 }
 
+function formatElapsed(startedAtSec) {
+  if (!startedAtSec) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - Number(startedAtSec)));
+  const h = Math.floor(diff / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  const s = diff % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+let lastRssEnabled = null;
+
 function renderRss(rss) {
   if (!rss) return;
   const counts = rss.counts || {};
   const feeds = rss.feeds || [];
   const badge = document.getElementById('rssBadge');
+  lastRssEnabled = Boolean(rss.enabled);
+
+  const toggleBtn = document.getElementById('rssToggleBtn');
+  if (toggleBtn && !toggleBtn.disabled) {
+    toggleBtn.innerText = rss.enabled ? 'Ausschalten' : 'Einschalten';
+    toggleBtn.className = rss.enabled ? 'btn btn-ghost' : 'btn btn-primary';
+    toggleBtn.title = rss.enabled
+      ? 'RSS-Poller dauerhaft ausschalten (bricht laufende RSS-Jobs ab)'
+      : 'RSS-Poller wieder einschalten';
+  }
+  const rssCheckBtn = document.getElementById('rssBtn');
+  const rssBackfillBtn = document.getElementById('rssBackfillBtn');
+  if (rssCheckBtn) rssCheckBtn.disabled = !rss.enabled;
+  if (rssBackfillBtn) rssBackfillBtn.disabled = !rss.enabled;
+
+  const abortBtn = document.getElementById('rssAbortBtn');
+  const isBusy = Boolean(rss.running || rss.processing || rss.current_item);
+  if (abortBtn) abortBtn.style.display = isBusy ? '' : 'none';
+
+  const currentBox = document.getElementById('rssCurrentItem');
+  if (currentBox) {
+    const cur = rss.current_item;
+    if (cur) {
+      const elapsed = formatElapsed(cur.started_at);
+      currentBox.style.display = '';
+      currentBox.innerHTML = `
+        <div class="status-row-left">
+          <span class="status-dot status-dot-live"></span>
+          <span class="status-row-name">${escapeHtml(cur.channel || 'RSS')}</span>
+          <span class="status-row-tag">${escapeHtml(cur.stage || 'processing')}</span>
+        </div>
+        <span class="status-row-meta" title="${escapeHtml(cur.title || '')}">${escapeHtml(cur.title || '')}${elapsed ? ' · ' + elapsed : ''}</span>
+      `;
+    } else {
+      currentBox.style.display = 'none';
+      currentBox.innerHTML = '';
+    }
+  }
 
   document.getElementById('rssFeeds').innerText = feeds.length;
   document.getElementById('rssArchived').innerText = counts.archived || 0;
@@ -436,9 +494,43 @@ async function runActionButton(btn, url, options, messages) {
   } finally {
     setTimeout(() => {
       btn.disabled = false;
-      btn.innerText = original;
-    }, 1200);
+      if (!messages.preserveLabel) btn.innerText = original;
+    }, 600);
   }
+}
+
+function toggleRss() {
+  const target = lastRssEnabled === null ? false : !lastRssEnabled;
+  if (!target && !confirm('RSS-Poller wirklich ausschalten?\nLaufende RSS-Jobs und die RSS-Warteschlange werden sofort abgebrochen.')) {
+    return;
+  }
+  return runActionButton(
+    document.getElementById('rssToggleBtn'),
+    '/voduploader/api/rss/toggle',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: target, abort_active: !target }),
+    },
+    {
+      ok: d => d.enabled ? 'RSS-Poller eingeschaltet.' : 'RSS-Poller ausgeschaltet.',
+      preserveLabel: true,
+    }
+  );
+}
+
+function abortRss() {
+  if (!confirm('Laufenden RSS-Poll bzw. das hängende RSS-Item sofort abbrechen?')) {
+    return;
+  }
+  return runActionButton(
+    document.getElementById('rssAbortBtn'),
+    '/voduploader/api/rss/abort',
+    { method: 'POST' },
+    {
+      ok: () => 'RSS-Abbruch ausgeführt.',
+    }
+  );
 }
 
 function triggerRss() {
@@ -562,6 +654,8 @@ function bindEvents() {
   document.getElementById('logoutBtn')?.addEventListener('click', () => logout());
   document.getElementById('srBtn')?.addEventListener('click', triggerStreamrecorder);
   document.getElementById('rssBtn')?.addEventListener('click', triggerRss);
+  document.getElementById('rssToggleBtn')?.addEventListener('click', toggleRss);
+  document.getElementById('rssAbortBtn')?.addEventListener('click', abortRss);
   document.getElementById('rssBackfillBtn')?.addEventListener('click', triggerRssBackfill);
   document.getElementById('rssRetryBtn')?.addEventListener('click', resetRssRetries);
 
@@ -583,9 +677,14 @@ function bindEvents() {
 
   // Delegierte Klicks für dynamisch gerenderte Cancel- & n8n-Buttons
   document.addEventListener('click', e => {
+    const forceCancelBtn = e.target.closest('[data-force-cancel-key]');
+    if (forceCancelBtn) {
+      cancelJob(forceCancelBtn.dataset.forceCancelKey, forceCancelBtn, true);
+      return;
+    }
     const cancelBtn = e.target.closest('[data-cancel-key]');
     if (cancelBtn) {
-      cancelJob(cancelBtn.dataset.cancelKey, cancelBtn);
+      cancelJob(cancelBtn.dataset.cancelKey, cancelBtn, false);
       return;
     }
     const n8nBtn = e.target.closest('[data-n8n-name]');
@@ -598,6 +697,8 @@ function bindEvents() {
 // Globale Referenzen für Abwärtskompatibilität mit älteren Inline-Handlern
 window.triggerStreamrecorder = triggerStreamrecorder;
 window.triggerRss = triggerRss;
+window.toggleRss = toggleRss;
+window.abortRss = abortRss;
 window.triggerRssBackfill = triggerRssBackfill;
 window.resetRssRetries = resetRssRetries;
 window.cancelJob = cancelJob;

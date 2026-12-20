@@ -148,11 +148,15 @@
             <span class="badge badge-idle" id="rssBadge">–</span>
           </div>
           <div class="panel-actions">
+            <button type="button" class="btn btn-danger btn-sm" id="rssAbortBtn" style="display: none;" title="Laufenden RSS-Poll bzw. hängendes Item sofort abbrechen">Stopp</button>
+            <button type="button" class="btn btn-ghost" id="rssToggleBtn" title="RSS-Poller dauerhaft ein- oder ausschalten">Ausschalten</button>
             <button type="button" class="btn btn-ghost" id="rssRetryBtn" title="Retry-Backoff zurücksetzen (z. B. nach Cookie-Wechsel)">Retries reset</button>
             <button type="button" class="btn btn-ghost" id="rssBackfillBtn">10 nachholen</button>
             <button type="button" class="btn btn-primary" id="rssBtn">Jetzt prüfen</button>
           </div>
         </header>
+
+        <div id="rssCurrentItem" class="status-row" style="display: none; margin-bottom: 10px;"></div>
 
         <div class="mini-stats">
           <div class="mini-stat">

@@ -159,13 +159,20 @@ class RssArchiver:
         live_max_age_days: int = 7,
         retry_max_age_days: int = 30,
         max_retries_per_poll: int = 3,
+        item_timeout_seconds: int = 5400,
+        probe_timeout_seconds: int = 180,
+        poll_timeout_seconds: int = 300,
         on_cookie_alert=None,
         db: Any = None,
     ):
         self.on_item = on_item
         self.on_cookie_alert = on_cookie_alert
         self.db = db
-        self.enabled = enabled
+        self._env_enabled = bool(enabled)
+        self.enabled = bool(enabled)
+        self.item_timeout = max(60, int(item_timeout_seconds))
+        self.probe_timeout = max(15, int(probe_timeout_seconds))
+        self.poll_timeout = max(30, int(poll_timeout_seconds))
         self.state_file = state_file
         self.opml_file = opml_file
         self.feed_urls = [url.strip() for url in feed_urls if str(url).strip()]
@@ -206,6 +213,9 @@ class RssArchiver:
         self._task: asyncio.Task | None = None
         self._manual_task: asyncio.Task | None = None
         self._worker_task: asyncio.Task | None = None
+        self._current_item_task: asyncio.Task | None = None
+        self._current_item: dict | None = None
+        self._aborting_current = False
         self._stopping = False
         self._blocked_until = 0.0
         self._queue: asyncio.PriorityQueue = asyncio.PriorityQueue()
@@ -224,6 +234,13 @@ class RssArchiver:
         self._state = self._load_state()
         if self._migrate_state():
             self._save_state()
+        persisted_enabled = self._load_enabled_override()
+        if persisted_enabled is not None:
+            self.enabled = persisted_enabled
+            logger.info(
+                "RSS-Poller Status aus State wiederhergestellt: %s",
+                "aktiv" if self.enabled else "ausgeschaltet",
+            )
         self._feeds: list[RssFeed] = []
         self._recent: list[dict] = []
         self.last_poll_started: float | None = None
@@ -685,6 +702,51 @@ class RssArchiver:
     async def probe_video(self, url: str) -> dict:
         return await self.notube.probe(url)
 
+    def _load_enabled_override(self) -> bool | None:
+        if self.db is not None and hasattr(self.db, "get_meta"):
+            try:
+                raw = self.db.get_meta("rss_poller_enabled")
+            except Exception as exc:
+                logger.warning("Konnte RSS-Poller-Toggle aus SQLite nicht lesen: %s", exc)
+                raw = None
+            if raw is not None:
+                val = str(raw).strip().lower()
+                if val in ("true", "1", "yes"):
+                    return True
+                if val in ("false", "0", "no"):
+                    return False
+        raw_state = self._state.get("poller_enabled")
+        if isinstance(raw_state, bool):
+            return raw_state
+        return None
+
+    def _save_enabled_override(self, enabled: bool) -> None:
+        self._state["poller_enabled"] = bool(enabled)
+        if self.db is not None and hasattr(self.db, "set_meta"):
+            try:
+                self.db.set_meta("rss_poller_enabled", "1" if enabled else "0")
+            except Exception as exc:
+                logger.warning("Konnte RSS-Poller-Toggle nicht in SQLite speichern: %s", exc)
+            return
+        self._save_state()
+
+    def _drain_queue(self) -> int:
+        drained = 0
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+                drained += 1
+            except asyncio.QueueEmpty:
+                break
+        self._queued_keys.clear()
+        return drained
+
+    def _schedule_notube_close(self) -> None:
+        try:
+            asyncio.get_running_loop().create_task(self.notube.close())
+        except RuntimeError:
+            pass
+
     async def download_video(
         self,
         url: str,
@@ -694,8 +756,10 @@ class RssArchiver:
         cancel_check: Callable[[], None] | None = None,
     ) -> str:
         if probe:
-            await self.probe_video(url)
-        job = await self.notube.resolve(url)
+            if cancel_check is not None:
+                cancel_check()
+            await asyncio.wait_for(self.probe_video(url), timeout=self.probe_timeout)
+        job = await self.notube.resolve(url, cancel_check=cancel_check)
         return await self.notube.download(
             job,
             out_base,
@@ -736,9 +800,13 @@ class RssArchiver:
             "running": self._lock.locked() or self._worker_busy,
             "polling": self._lock.locked(),
             "processing": self._worker_busy,
+            "current_item": dict(self._current_item) if self._current_item else None,
             "queue": self._queue.qsize(),
             "blocked_until": self._blocked_until,
             "bot_pause_seconds": self.bot_pause_seconds,
+            "item_timeout_seconds": self.item_timeout,
+            "probe_timeout_seconds": self.probe_timeout,
+            "poll_timeout_seconds": self.poll_timeout,
             "notube": self.notube.status(),
             "interval_seconds": self.interval,
             "max_retries": self.max_retries,
@@ -768,6 +836,7 @@ class RssArchiver:
             "running": self._lock.locked() or self._worker_busy,
             "polling": self._lock.locked(),
             "processing": self._worker_busy,
+            "current_item": dict(self._current_item) if self._current_item else None,
             "queue": self._queue.qsize(),
             "blocked_until": self._blocked_until,
             "interval_seconds": self.interval,
@@ -779,6 +848,8 @@ class RssArchiver:
         }
 
     def trigger(self) -> bool:
+        if not self.enabled:
+            return False
         if self._lock.locked():
             return False
         if self._manual_task and not self._manual_task.done():
@@ -787,6 +858,8 @@ class RssArchiver:
         return True
 
     def trigger_backfill(self, limit: int = 10) -> bool:
+        if not self.enabled:
+            return False
         if self._lock.locked():
             return False
         if self._manual_task and not self._manual_task.done():
@@ -821,29 +894,92 @@ class RssArchiver:
         self._queue.put_nowait((priority, item.published or 0, self._queue_seq, item))
         return True
 
-    def start(self) -> None:
+    def start(self, *, immediate: bool = False) -> None:
         self._stopping = False
+        self._aborting_current = False
         if self._worker_task is None or self._worker_task.done():
             self._worker_task = asyncio.create_task(self._worker_loop())
         if self._task and not self._task.done():
             return
-        self._task = asyncio.create_task(self._loop())
+        delay = 0 if immediate else self.startup_delay
+        self._task = asyncio.create_task(self._loop(initial_delay=delay))
 
     def stop(self) -> None:
         self._stopping = True
-        for task in (self._task, self._manual_task, self._worker_task):
+        for task in (self._task, self._manual_task, self._current_item_task, self._worker_task):
             if task and not task.done():
                 task.cancel()
-        try:
-            asyncio.get_running_loop().create_task(self.notube.close())
-        except RuntimeError:
-            pass
+        self._worker_busy = False
+        self._current_item = None
+        self._schedule_notube_close()
 
-    async def _loop(self) -> None:
+    def abort_current(self) -> dict:
+        """Bricht laufenden Poll und/oder haengendes Item sofort ab und schliesst notube-Sockets."""
+        aborted_poll = False
+        aborted_item = None
+        if self._manual_task and not self._manual_task.done():
+            self._manual_task.cancel()
+            aborted_poll = True
+        if self._current_item_task and not self._current_item_task.done():
+            aborted_item = dict(self._current_item) if self._current_item else {}
+            self._aborting_current = True
+            self._current_item_task.cancel()
+        drained = self._drain_queue()
+        self._schedule_notube_close()
+        if aborted_item is not None or aborted_poll:
+            logger.warning(
+                "RSS-Abbruch ausgeloest (poll=%s, item=%s, queue_geleert=%d).",
+                aborted_poll,
+                (aborted_item or {}).get("title") or "-",
+                drained,
+            )
+        return {
+            "aborted_poll": aborted_poll,
+            "aborted_item": aborted_item,
+            "drained_queue": drained,
+        }
+
+    def set_enabled(self, enabled: bool, *, abort_active: bool = True) -> dict:
+        """Schaltet den RSS-Poller zur Laufzeit persistent ein oder aus."""
+        target = bool(enabled)
+        previous = self.enabled
+        self.enabled = target
+        self._save_enabled_override(target)
+        aborted: dict = {"aborted_poll": False, "aborted_item": None, "drained_queue": 0}
+        if not target:
+            self._stopping = True
+            if self._task and not self._task.done():
+                self._task.cancel()
+            if self._manual_task and not self._manual_task.done():
+                self._manual_task.cancel()
+                aborted["aborted_poll"] = True
+            aborted["drained_queue"] = self._drain_queue()
+            if abort_active:
+                if self._current_item_task and not self._current_item_task.done():
+                    aborted["aborted_item"] = dict(self._current_item) if self._current_item else {}
+                    self._aborting_current = True
+                    self._current_item_task.cancel()
+                if self._worker_task and not self._worker_task.done():
+                    self._worker_task.cancel()
+                self._worker_busy = False
+                self._current_item = None
+                self._schedule_notube_close()
+            logger.warning("RSS-Poller ausgeschaltet (abort_active=%s, vorher=%s).", abort_active, previous)
+        else:
+            self.start(immediate=False)
+            logger.info("RSS-Poller eingeschaltet (vorher=%s).", previous)
+        return {
+            "enabled": self.enabled,
+            "previous": previous,
+            "aborted": aborted,
+        }
+
+    async def _loop(self, initial_delay: int | None = None) -> None:
         try:
-            if self.startup_delay:
-                await asyncio.sleep(self.startup_delay)
-            while not self._stopping:
+            delay = self.startup_delay if initial_delay is None else initial_delay
+            if delay:
+                await asyncio.sleep(delay)
+            while not self._stopping and self.enabled:
                 started = time.time()
                 try:
                     await self.poll(trigger="auto")
@@ -859,16 +995,59 @@ class RssArchiver:
     async def _worker_loop(self) -> None:
         """Verarbeitet die Warteschlange sequenziell, waehrend neue Feeds gepollt werden."""
         logger.info("RSS-Worker gestartet.")
-        while not self._stopping:
+        while not self._stopping and self.enabled:
             try:
                 _priority, _published, _seq, item = await self._queue.get()
             except asyncio.CancelledError:
                 raise
+            if self._stopping or not self.enabled:
+                self._queued_keys.discard(item.key)
+                break
             self._worker_busy = True
+            self._aborting_current = False
+            self._current_item = {
+                "key": item.key,
+                "channel": item.channel,
+                "title": item.title,
+                "url": item.url,
+                "platform": item.platform,
+                "started_at": int(time.time()),
+                "stage": "processing",
+            }
+            item_task = asyncio.create_task(self._process_item(item, self._worker_summary))
+            self._current_item_task = item_task
             try:
-                await self._process_item(item, self._worker_summary)
+                await asyncio.wait_for(item_task, timeout=self.item_timeout)
+            except asyncio.TimeoutError:
+                if not item_task.done():
+                    item_task.cancel()
+                self._schedule_notube_close()
+                await self._record_failure(
+                    item,
+                    self._worker_summary,
+                    f"RSS-Item-Timeout nach {self.item_timeout}s (abgebrochen)",
+                )
+                self.last_error = f"Timeout nach {self.item_timeout}s: {item.title}"[:500]
+                logger.error(
+                    "RSS-Worker: '%s' (%s) nach %ss Timeout abgebrochen.",
+                    item.title,
+                    item.channel,
+                    self.item_timeout,
+                )
             except asyncio.CancelledError:
-                raise
+                if not item_task.done():
+                    item_task.cancel()
+                if self._stopping or not self.enabled:
+                    raise
+                if self._aborting_current:
+                    logger.warning(
+                        "RSS-Worker: '%s' (%s) manuell abgebrochen.",
+                        item.title,
+                        item.channel,
+                    )
+                    self._mark_skipped(item, self._worker_summary, "manuell abgebrochen")
+                else:
+                    raise
             except Exception as exc:
                 logger.error(
                     "RSS-Worker: Verarbeitung von '%s' fehlgeschlagen: %s",
@@ -877,11 +1056,16 @@ class RssArchiver:
                     exc_info=True,
                 )
             finally:
+                self._aborting_current = False
+                self._current_item_task = None
+                self._current_item = None
                 self._queued_keys.discard(item.key)
                 self._worker_busy = False
                 await self._save_state_async()
 
     async def poll(self, trigger: str = "auto", backfill_limit: int = 0) -> dict:
+        if not self.enabled:
+            return {"status": "disabled"}
         if self._lock.locked():
             return {"status": "busy"}
 
@@ -930,10 +1114,14 @@ class RssArchiver:
 
                 logger.info("RSS-Poll gestartet (%s): %d Feed(s) werden geprueft.", trigger, len(feeds))
                 connector = aiohttp.TCPConnector(limit=self.fetch_concurrency * 2)
-                async with aiohttp.ClientSession(connector=connector) as session:
+                timeout = aiohttp.ClientTimeout(total=self.poll_timeout)
+                async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
                     semaphore = asyncio.Semaphore(self.fetch_concurrency)
-                    results = await asyncio.gather(
-                        *[self._fetch_feed(session, semaphore, feed) for feed in feeds]
+                    results = await asyncio.wait_for(
+                        asyncio.gather(
+                            *[self._fetch_feed(session, semaphore, feed) for feed in feeds]
+                        ),
+                        timeout=self.poll_timeout,
                     )
 
                 collected: dict[str, RssItem] = {}
@@ -1226,9 +1414,18 @@ class RssArchiver:
             self._defer_bot_pause(item, summary)
             return
         if not item.media_url and needs_probe(item.url):
+            if self._current_item is not None:
+                self._current_item["stage"] = "probing"
             try:
-                info = await self.probe_video(item.url)
+                info = await asyncio.wait_for(self.probe_video(item.url), timeout=self.probe_timeout)
                 item.duration = info.get("duration") or item.duration
+            except asyncio.TimeoutError:
+                await self._record_failure(
+                    item,
+                    summary,
+                    f"Probe-Timeout nach {self.probe_timeout}s",
+                )
+                return
             except LiveStream as exc:
                 self._mark_live(item, summary, str(exc))
                 return
@@ -1238,6 +1435,8 @@ class RssArchiver:
             except Exception as exc:
                 await self._handle_error(item, summary, exc, prefix="Probe")
                 return
+        if self._current_item is not None:
+            self._current_item["stage"] = "uploading"
         logger.info(
             "RSS: Archiviere '%s' von %s (%s)...",
             item.title,
