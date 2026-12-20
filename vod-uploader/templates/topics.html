@@ -3,46 +3,57 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ripper VOD | Topic-Verwaltung</title>
+  <title>Ripper VOD · Topic-Verwaltung</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/topics.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20261220">
 </head>
 <body>
-  <div class="container">
-    <header>
+  <header class="topbar">
+    <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-logo">
-          <svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10.5 6l-5-3v6l5-3z"/></svg>
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 017.5 4h9A2.5 2.5 0 0119 6.5v11a2.5 2.5 0 01-2.5 2.5h-9A2.5 2.5 0 015 17.5v-11zm5.2 2.4v6.2l5.2-3.1-5.2-3.1z"/></svg>
         </div>
-        <div>
-          <div class="brand-title">Topic-Verwaltung</div>
-          <div class="brand-subtitle">Aliase und Telegram-Topic-IDs verwalten</div>
+        <div class="brand-text">
+          <div class="brand-title">Ripper VOD</div>
+          <div class="brand-subtitle">Topic- &amp; Alias-Verwaltung</div>
         </div>
       </div>
-      <div class="header-right">
-        <div class="user-pill">
-          <div class="dot"></div>
+
+      <nav class="topbar-nav" aria-label="Hauptnavigation">
+        <a class="nav-link" href="/voduploader">Übersicht</a>
+        <a class="nav-link is-active" href="/voduploader/topics">Topics</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="user-pill" title="Angemeldeter Telegram-Benutzer">
+          <span class="user-dot"></span>
           <span id="userName">Autorisiert</span>
         </div>
-        <a class="btn-nav" href="/voduploader">← Dashboard</a>
-        <button class="btn-logout" onclick="logout()">Abmelden</button>
+        <button type="button" class="btn btn-ghost" onclick="logout()">Abmelden</button>
       </div>
-    </header>
+    </div>
+  </header>
 
-    <h1 class="page-title">Topics</h1>
-    <p class="page-desc">
-      Hier wird festgelegt, in welches Telegram-Forum-Topic ein Streamer bzw. Kanal einsortiert wird.
-      Der Name ist ein Alias für die Topic-ID. Änderungen werden sofort in <code>topics_cache.json</code> gespeichert.
-    </p>
+  <main class="container">
+    <section class="page-intro">
+      <div>
+        <h1 class="page-title">Topics</h1>
+        <p class="page-desc">
+          Lege fest, in welches Telegram-Forum-Topic ein Streamer oder Kanal einsortiert wird.
+          Änderungen werden sofort gespeichert.
+        </p>
+      </div>
+      <div class="muted-pill" id="chatInfo">Lade Chat…</div>
+    </section>
 
     <!-- Add topic -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Topic hinzufügen</div>
-        <div class="muted" id="chatInfo"></div>
-      </div>
+    <section class="panel">
+      <header class="panel-header">
+        <h2 class="panel-title">Topic hinzufügen</h2>
+      </header>
       <form id="addForm">
         <div class="add-grid">
           <div class="field">
@@ -53,36 +64,39 @@
             <label for="newTopicId">Topic-ID</label>
             <input type="text" id="newTopicId" inputmode="numeric" placeholder="z. B. 1234" autocomplete="off">
           </div>
-          <label class="check-row" for="newCreate">
+          <label class="toggle-chip check-chip" for="newCreate">
             <input type="checkbox" id="newCreate">
-            Im Telegram-Forum erstellen
+            <span>Im Forum erstellen</span>
           </label>
-          <button class="btn-primary" type="submit" id="addBtn">Hinzufügen</button>
+          <button class="btn btn-primary" type="submit" id="addBtn">Hinzufügen</button>
         </div>
-        <div class="form-hint">
-          Entweder eine bestehende Topic-ID eintragen oder „Im Telegram-Forum erstellen“ aktivieren,
-          damit der Bot ein neues Forum-Topic anlegt.
-        </div>
+        <p class="form-hint">
+          Entweder eine bestehende Topic-ID eintragen oder „Im Forum erstellen“ aktivieren,
+          damit der Bot ein neues Telegram-Topic anlegt.
+        </p>
       </form>
-    </div>
+    </section>
 
     <!-- Topic table -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Gemappte Topics</div>
+    <section class="panel">
+      <header class="panel-header panel-header-wrap">
+        <div class="panel-title-wrap">
+          <h2 class="panel-title">Gemappte Topics</h2>
+          <span class="badge badge-idle" id="summary">Lade…</span>
+        </div>
         <div class="table-tools">
           <div class="field" id="chatSelectWrap" hidden>
-            <select id="chatSelect" onchange="onChatChange()"></select>
+            <select id="chatSelect" onchange="onChatChange()" aria-label="Forum-Chat wählen"></select>
           </div>
           <div class="search-box">
-            <input type="text" id="searchInput" placeholder="Suchen…" autocomplete="off" oninput="renderTopics()">
+            <input type="text" id="searchInput" placeholder="Name, Alias oder ID…" autocomplete="off" oninput="renderTopics()">
           </div>
-          <button class="btn-ghost" type="button" onclick="loadTopics()">Aktualisieren</button>
+          <button class="btn btn-ghost" type="button" onclick="loadTopics()">Aktualisieren</button>
         </div>
-      </div>
-      <div class="summary" id="summary">Lade Topics…</div>
+      </header>
+
       <div class="table-wrap" id="tableWrap">
-        <table>
+        <table class="data-table">
           <thead>
             <tr>
               <th>Topic</th>
@@ -95,11 +109,11 @@
         </table>
       </div>
       <div class="empty-state" id="emptyState" hidden>
-        <strong>Keine Topics gefunden</strong>
-        <span id="emptyHint">Füge oben ein Topic hinzu.</span>
+        <div class="empty-title">Keine Topics gefunden</div>
+        <div class="empty-sub" id="emptyHint">Füge oben ein Topic hinzu.</div>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 
   <!-- Edit modal -->
   <div class="modal-backdrop" id="editModal" hidden>
@@ -109,13 +123,13 @@
           <div class="modal-title" id="editTitle">Topic bearbeiten</div>
           <div class="modal-sub" id="editSub"></div>
         </div>
-        <button class="btn-ghost" type="button" onclick="closeEdit()">✕</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeEdit()" aria-label="Schließen">✕</button>
       </div>
 
       <div class="modal-section">
         <label for="editTopicId">Topic-ID</label>
         <input type="text" id="editTopicId" inputmode="numeric">
-        <div class="form-hint">Die neue ID gilt für alle Aliase dieser Gruppe.</div>
+        <p class="form-hint">Die neue ID gilt für alle Aliase dieser Gruppe.</p>
       </div>
 
       <div class="modal-section">
@@ -123,20 +137,20 @@
         <div class="alias-list" id="editAliasList"></div>
         <div class="inline-form">
           <input type="text" id="aliasName" maxlength="128" placeholder="Neuer Alias…" autocomplete="off">
-          <button class="btn-ghost" type="button" onclick="addAlias()">Hinzufügen</button>
+          <button class="btn btn-ghost" type="button" onclick="addAlias()">Hinzufügen</button>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn-ghost" type="button" onclick="closeEdit()">Abbrechen</button>
-        <button class="btn-primary" type="button" id="saveEditBtn" onclick="saveEdit()">Speichern</button>
+        <button class="btn btn-ghost" type="button" onclick="closeEdit()">Abbrechen</button>
+        <button class="btn btn-primary" type="button" id="saveEditBtn" onclick="saveEdit()">Speichern</button>
       </div>
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" aria-live="polite"></div>
 
-  <script src="/voduploader/static/common.js"></script>
-  <script src="/voduploader/static/topics.js"></script>
+  <script src="/voduploader/static/common.js?v=20261220"></script>
+  <script src="/voduploader/static/topics.js?v=20261220"></script>
 </body>
 </html>

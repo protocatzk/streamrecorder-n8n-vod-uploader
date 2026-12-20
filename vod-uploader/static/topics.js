@@ -71,14 +71,14 @@ function renderTopics() {
       : '';
 
     return '<tr>' +
-      '<td><div class="topic-name">' + escapeHtml(topic.name) + '</div></td>' +
-      '<td><span class="topic-id">#' + topic.topic_id + '</span></td>' +
-      '<td><div class="chips">' + shown + rest + '</div></td>' +
-      '<td>' +
+      '<td data-label="Topic"><div class="topic-name">' + escapeHtml(topic.name) + '</div></td>' +
+      '<td data-label="Topic-ID"><span class="topic-id">#' + topic.topic_id + '</span></td>' +
+      '<td data-label="Aliase"><div class="chips">' + shown + rest + '</div></td>' +
+      '<td data-label="Aktionen">' +
         '<div class="row-actions">' +
-          '<a class="btn-small" href="' + escapeHtml(topic.link) + '" target="_blank" rel="noopener">Öffnen</a>' +
-          '<button class="btn-small" type="button" onclick="openEdit(' + topic.topic_id + ')">Bearbeiten</button>' +
-          '<button class="btn-small danger" type="button" onclick="deleteTopic(' + topic.topic_id + ')">Löschen</button>' +
+          '<a class="btn btn-ghost btn-sm" href="' + escapeHtml(topic.link) + '" target="_blank" rel="noopener">Öffnen</a>' +
+          '<button class="btn btn-ghost btn-sm" type="button" onclick="openEdit(' + topic.topic_id + ')">Bearbeiten</button>' +
+          '<button class="btn btn-danger btn-sm" type="button" onclick="deleteTopic(' + topic.topic_id + ')">Löschen</button>' +
         '</div>' +
       '</td>' +
     '</tr>';
