@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ripper VOD · Archiv</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20261220">
+  <link rel="stylesheet" href="/voduploader/static/archive.css?v=20261220">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 017.5 4h9A2.5 2.5 0 0119 6.5v11a2.5 2.5 0 01-2.5 2.5h-9A2.5 2.5 0 015 17.5v-11zm5.2 2.4v6.2l5.2-3.1-5.2-3.1z"/></svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Ripper VOD</div>
+          <div class="brand-subtitle">Archiv</div>
+        </div>
+      </div>
+
+      <nav class="topbar-nav" aria-label="Hauptnavigation">
+        <a class="nav-link" href="/voduploader">Übersicht</a>
+        <a class="nav-link" href="/voduploader/topics">Topics</a>
+        <a class="nav-link is-active" href="/voduploader/archive">Archiv</a>
+        <a class="nav-link" href="/voduploader/settings">Einstellungen</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="user-pill">
+          <span class="user-dot"></span>
+          <span id="userName">Autorisiert</span>
+        </div>
+        <button type="button" class="btn btn-ghost" id="logoutBtn">Abmelden</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="arc-bar">
+      <div class="arc-tabs" role="tablist">
+        <button type="button" class="arc-tab is-active" data-tab="duplicates">Duplikate</button>
+        <button type="button" class="arc-tab" data-tab="unmapped">Ohne Topic</button>
+      </div>
+      <div class="muted-pill" id="scanStatusPill">–</div>
+    </div>
+
+    <!-- Duplikate -->
+    <section id="tabDuplicates">
+      <div class="panel arc-controls">
+        <div class="arc-controls-left">
+          <div class="seg" role="group" aria-label="Scope">
+            <button type="button" class="seg-btn is-active" data-scope="cross">Cross-Source</button>
+            <button type="button" class="seg-btn" data-scope="all">Alle</button>
+          </div>
+          <select id="dupStatusSelect" class="arc-select" aria-label="Status">
+            <option value="open">Offen</option>
+            <option value="ignored">Ignoriert</option>
+            <option value="resolved">Erledigt</option>
+            <option value="all">Alle</option>
+          </select>
+          <span class="badge badge-idle" id="dupSummary">–</span>
+        </div>
+        <div class="arc-controls-right">
+          <label class="arc-check"><input type="checkbox" id="scanCrossOnly" checked><span>Nur Cross-Source</span></label>
+          <button type="button" class="btn btn-primary" id="scanBtn">Scannen</button>
+        </div>
+      </div>
+
+      <div id="dupList" class="dup-list"></div>
+      <div class="arc-pager" id="dupPager" hidden>
+        <span id="dupPagerInfo">–</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-ghost" id="dupPrevBtn">←</button>
+          <button type="button" class="btn btn-ghost" id="dupNextBtn">→</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ohne Topic -->
+    <section id="tabUnmapped" hidden>
+      <div class="panel arc-controls">
+        <div class="arc-controls-left">
+          <span class="badge badge-idle" id="unmappedSummary">–</span>
+        </div>
+        <div class="arc-controls-right">
+          <button type="button" class="btn btn-ghost" id="refreshUnmappedBtn">Aktualisieren</button>
+        </div>
+      </div>
+
+      <div class="panel table-panel">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Streamer</th>
+                <th>VODs</th>
+                <th>Größe</th>
+                <th>Plattform</th>
+                <th>Ziel-Topic</th>
+                <th style="text-align:right;">Aktion</th>
+              </tr>
+            </thead>
+            <tbody id="unmappedBody"></tbody>
+          </table>
+        </div>
+        <div class="empty-state" id="unmappedEmpty" hidden>
+          <div class="empty-title">Keine offenen Einträge</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-wrap" id="toasts" aria-live="polite"></div>
+
+  <script src="/voduploader/static/common.js?v=20261220"></script>
+  <script src="/voduploader/static/archive.js?v=20261220"></script>
+</body>
+</html>

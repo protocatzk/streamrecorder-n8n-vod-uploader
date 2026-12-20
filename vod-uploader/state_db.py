@@ -168,6 +168,27 @@ class StateDB:
                 PRIMARY KEY (chat_id, topic_id)
             );
 
+            CREATE TABLE IF NOT EXISTS archive_duplicate_pairs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pair_key TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL DEFAULT 'open',
+                streamer TEXT NOT NULL DEFAULT '',
+                cross_source INTEGER NOT NULL DEFAULT 0,
+                diff_hours REAL NOT NULL DEFAULT 0,
+                diff_sec REAL,
+                reason TEXT NOT NULL DEFAULT '',
+                a_topic_id INTEGER NOT NULL,
+                a_message_id INTEGER NOT NULL,
+                b_topic_id INTEGER NOT NULL,
+                b_message_id INTEGER NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                detected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_dup_pairs_status_cross
+                ON archive_duplicate_pairs (status, cross_source, detected_at DESC);
+
             CREATE TABLE IF NOT EXISTS kv_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
