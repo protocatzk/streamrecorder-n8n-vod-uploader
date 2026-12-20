@@ -32,11 +32,12 @@ from rss_archiver import (
     is_members_only_error,
     is_permanent_error,
 )
-from template_loader import LOGIN_HTML, DASHBOARD_HTML, TOPICS_HTML, STATIC_DIR
+from template_loader import LOGIN_HTML, DASHBOARD_HTML, TOPICS_HTML, SETTINGS_HTML, STATIC_DIR
 from job_store import JobStore
 from state_db import StateDB
+from settings_store import SettingsStore
 from streamrecorder_poller import StreamrecorderPoller
-from telegram_reports import DigestScheduler, TopicIndexManager
+from telegram_reports import DigestScheduler, TopicIndexManager, normalize_digest_interval
 from auth_utils import (
     build_topic_link,
     parse_n8n_webhooks,
@@ -1800,6 +1801,11 @@ async def handle_streamrecorder_check(request):
 
 
 def _get_digest_targets() -> list[str]:
+    override_chat = ""
+    if "SETTINGS_STORE" in globals():
+        override_chat = str(SETTINGS_STORE.get("digest_chat_id") or "").strip()
+    if override_chat:
+        return [t.strip() for t in override_chat.split(',') if t.strip()]
     if DIGEST_CHAT_ID:
         return [t.strip() for t in DIGEST_CHAT_ID.split(',') if t.strip()]
     if ALERT_CHAT_ID:
@@ -1832,6 +1838,152 @@ digest_scheduler = DigestScheduler(
     sr_cookie_files=STREAMRECORDER_COOKIE_FILES,
     cookies_dir=os.path.dirname(NOTUBE_COOKIES_FILE) or "/app/ytdlp",
 )
+
+SETTINGS_STORE = SettingsStore(
+    state_dir=STATE_DIR,
+    db=STATE_DB,
+    defaults={
+        "topic_index_enabled": TOPIC_INDEX_ENABLED,
+        "topic_index_limit": TOPIC_INDEX_LIMIT,
+        "digest_enabled": DIGEST_ENABLED,
+        "digest_interval": normalize_digest_interval(DIGEST_INTERVAL),
+        "digest_hour_utc": DIGEST_HOUR_UTC,
+        "digest_weekday": str(DIGEST_WEEKDAY),
+        "digest_chat_id": DIGEST_CHAT_ID or "",
+        "rss_enabled": rss_archiver.enabled,
+        "rss_poll_interval_seconds": RSS_POLL_INTERVAL,
+        "rss_item_timeout_seconds": RSS_ITEM_TIMEOUT_SECONDS,
+        "rss_probe_timeout_seconds": RSS_PROBE_TIMEOUT_SECONDS,
+        "rss_poll_timeout_seconds": RSS_POLL_TIMEOUT_SECONDS,
+        "rss_max_retries_per_poll": RSS_MAX_RETRIES_PER_POLL,
+        "streamrecorder_shadow_mode": STREAMRECORDER_SHADOW_MODE,
+        "streamrecorder_poll_interval_seconds": STREAMRECORDER_POLL_INTERVAL,
+        "alert_cooldown_seconds": ALERT_COOLDOWN_SECONDS,
+        "forward_drop_author": FORWARD_DROP_AUTHOR,
+    },
+)
+
+
+def apply_runtime_settings(values: dict, *, start_services: bool = True) -> dict:
+    """Wendet geaenderte Einstellungen sofort ohne Container-Neustart an."""
+    global ALERT_COOLDOWN_SECONDS, FORWARD_DROP_AUTHOR
+    cancelled_jobs: list[str] = []
+
+    # Topic-Index
+    topic_index_manager.enabled = bool(values.get("topic_index_enabled"))
+    topic_index_manager.limit = max(1, min(50, int(values.get("topic_index_limit") or 15)))
+
+    # Digest
+    new_digest_enabled = bool(values.get("digest_enabled"))
+    old_digest_enabled = digest_scheduler.enabled
+    digest_scheduler.enabled = new_digest_enabled
+    digest_scheduler.interval = normalize_digest_interval(str(values.get("digest_interval") or "daily"))
+    digest_scheduler.hour_utc = max(0, min(23, int(values.get("digest_hour_utc") or 8)))
+    digest_scheduler.weekday = max(0, min(6, int(values.get("digest_weekday") or 0)))
+    if start_services:
+        if new_digest_enabled and not old_digest_enabled:
+            digest_scheduler.start()
+        elif not new_digest_enabled and old_digest_enabled:
+            digest_scheduler.stop()
+
+    # RSS
+    target_rss = bool(values.get("rss_enabled"))
+    rss_archiver.interval = max(60, int(values.get("rss_poll_interval_seconds") or 900))
+    rss_archiver.item_timeout = max(60, int(values.get("rss_item_timeout_seconds") or 5400))
+    rss_archiver.probe_timeout = max(15, int(values.get("rss_probe_timeout_seconds") or 180))
+    rss_archiver.poll_timeout = max(30, int(values.get("rss_poll_timeout_seconds") or 300))
+    rss_archiver.max_retries_per_poll = max(0, int(values.get("rss_max_retries_per_poll") or 0))
+    if start_services:
+        if target_rss != rss_archiver.enabled:
+            rss_archiver.set_enabled(target_rss, abort_active=not target_rss)
+            if not target_rss:
+                cancelled_jobs = _cancel_active_rss_jobs()
+    else:
+        rss_archiver.enabled = target_rss
+
+    # Streamrecorder
+    streamrecorder_poller.shadow_mode = bool(values.get("streamrecorder_shadow_mode"))
+    streamrecorder_poller.interval = max(60, int(values.get("streamrecorder_poll_interval_seconds") or 900))
+
+    # Allgemein
+    ALERT_COOLDOWN_SECONDS = max(60, int(values.get("alert_cooldown_seconds") or 21600))
+    FORWARD_DROP_AUTHOR = bool(values.get("forward_drop_author"))
+
+    return {"cancelled_jobs": cancelled_jobs}
+
+
+apply_runtime_settings(SETTINGS_STORE.values(), start_services=False)
+
+
+def _settings_api_response(extra: dict | None = None) -> dict:
+    payload = SETTINGS_STORE.api_payload(
+        live_overrides={
+            "rss_enabled": rss_archiver.enabled,
+        }
+    )
+    payload["runtime"] = {
+        "topic_index": topic_index_manager.summary(),
+        "digest": digest_scheduler.status(),
+        "rss": {
+            "enabled": rss_archiver.enabled,
+            "running": rss_archiver._lock.locked() or rss_archiver._worker_busy,
+        },
+        "streamrecorder": streamrecorder_poller.summary(),
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+async def handle_settings_page(request):
+    if not get_authed_session(request):
+        raise web.HTTPFound('/voduploader')
+    return web.Response(
+        text=SETTINGS_HTML,
+        content_type='text/html',
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+async def handle_settings_get(request):
+    session = get_authed_session(request)
+    if not session:
+        return _json_error("Unauthorized", 401)
+    return web.json_response(_settings_api_response({"user": session.get("user", "Admin")}))
+
+
+async def handle_settings_update(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    try:
+        data = await request.json()
+    except Exception:
+        return _json_error("Ungültige JSON-Anfrage.")
+    if not isinstance(data, dict):
+        return _json_error("JSON-Objekt erwartet.")
+
+    patch = data.get("values") if isinstance(data.get("values"), dict) else data
+    try:
+        values, changed = SETTINGS_STORE.update(patch)
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+
+    applied = apply_runtime_settings(values, start_services=True)
+    logger.info("Einstellungen aktualisiert: %s", ", ".join(changed) if changed else "(unveraendert)")
+    return web.json_response(
+        _settings_api_response({"status": "ok", "changed": changed, **applied})
+    )
+
+
+async def handle_settings_reset(request):
+    if not get_authed_session(request):
+        return _json_error("Unauthorized", 401)
+    values = SETTINGS_STORE.reset_all()
+    applied = apply_runtime_settings(values, start_services=True)
+    logger.info("Einstellungen auf .env-Standards zurueckgesetzt.")
+    return web.json_response(
+        _settings_api_response({"status": "ok", **applied})
+    )
 
 
 async def handle_topic_index_refresh(request):
@@ -2006,6 +2158,7 @@ async def handle_rss_toggle(request):
     abort_active = abort_active is True or str(abort_active).strip().lower() in ("true", "1", "yes")
 
     result = rss_archiver.set_enabled(target, abort_active=abort_active)
+    SETTINGS_STORE.set_silent("rss_enabled", target)
     cancelled_jobs: list[str] = []
     if not target and abort_active:
         cancelled_jobs = _cancel_active_rss_jobs()
@@ -2756,7 +2909,7 @@ async def on_startup(app):
     else:
         logger.info("Streamrecorder-Poller ist deaktiviert (STREAMRECORDER_ENABLED=false).")
 
-    if DIGEST_ENABLED:
+    if digest_scheduler.enabled:
         digest_scheduler.start()
         logger.info(
             "Telegram-Digest aktiviert (Intervall: %s, Stunde UTC: %02d:00, Wochentag: %d).",
@@ -2765,7 +2918,7 @@ async def on_startup(app):
             digest_scheduler.weekday,
         )
     else:
-        logger.info("Telegram-Digest ist deaktiviert (DIGEST_ENABLED=false).")
+        logger.info("Telegram-Digest ist deaktiviert.")
 
     # Hintergrund-Worker fuer persistente Queue + Wiederaufnahme nach Neustart
     state.worker_task = asyncio.create_task(job_worker_loop())
@@ -2935,6 +3088,14 @@ def create_app():
     app.router.add_delete('/voduploader/api/topics', handle_topic_delete)
     app.router.add_post('/voduploader/api/topics/alias', handle_topic_alias_create)
     app.router.add_delete('/voduploader/api/topics/alias', handle_topic_alias_delete)
+
+    # Einstellungen (schema-basiert, erweiterbar)
+    app.router.add_get('/voduploader/settings', handle_settings_page)
+    app.router.add_get('/voduploader/settings/', handle_settings_page)
+    app.router.add_get('/voduploader/api/settings', handle_settings_get)
+    app.router.add_patch('/voduploader/api/settings', handle_settings_update)
+    app.router.add_post('/voduploader/api/settings', handle_settings_update)
+    app.router.add_post('/voduploader/api/settings/reset', handle_settings_reset)
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)

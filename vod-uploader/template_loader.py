@@ -25,3 +25,4 @@ def load_template(name: str) -> str:
 LOGIN_HTML = load_template("login.html")
 DASHBOARD_HTML = load_template("dashboard.html")
 TOPICS_HTML = load_template("topics.html")
+SETTINGS_HTML = load_template("settings.html")

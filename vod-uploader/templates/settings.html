@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ripper VOD · Einstellungen</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20261220">
+  <link rel="stylesheet" href="/voduploader/static/settings.css?v=20261220">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 017.5 4h9A2.5 2.5 0 0119 6.5v11a2.5 2.5 0 01-2.5 2.5h-9A2.5 2.5 0 015 17.5v-11zm5.2 2.4v6.2l5.2-3.1-5.2-3.1z"/></svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Ripper VOD</div>
+          <div class="brand-subtitle">Laufzeit-Einstellungen</div>
+        </div>
+      </div>
+
+      <nav class="topbar-nav" aria-label="Hauptnavigation">
+        <a class="nav-link" href="/voduploader">Übersicht</a>
+        <a class="nav-link" href="/voduploader/topics">Topics</a>
+        <a class="nav-link is-active" href="/voduploader/settings">Einstellungen</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="user-pill" title="Angemeldeter Telegram-Benutzer">
+          <span class="user-dot"></span>
+          <span id="userName">Autorisiert</span>
+        </div>
+        <button type="button" class="btn btn-ghost" onclick="logout()">Abmelden</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container settings-container">
+    <section class="page-intro">
+      <div>
+        <h1 class="page-title">Einstellungen</h1>
+        <p class="page-desc">
+          Zentrale Oberfläche für alle Laufzeit-Optionen. Änderungen werden sofort aktiv
+          und dauerhaft gespeichert — ohne Container-Neustart.
+        </p>
+      </div>
+      <div class="settings-meta">
+        <span class="muted-pill" id="backendInfo">Lade…</span>
+        <button type="button" class="btn btn-ghost" id="resetAllBtn">Auf Standards zurücksetzen</button>
+      </div>
+    </section>
+
+    <nav class="section-nav" id="sectionNav" aria-label="Kategorien"></nav>
+
+    <form id="settingsForm" class="settings-sections" autocomplete="off">
+      <div class="panel">
+        <div class="empty-state">
+          <div class="empty-sub">Einstellungen werden geladen…</div>
+        </div>
+      </div>
+    </form>
+  </main>
+
+  <div class="save-bar" id="saveBar" hidden>
+    <div class="save-bar-inner">
+      <div class="save-bar-text">
+        <span class="save-dot"></span>
+        <span id="saveBarLabel">Ungespeicherte Änderungen</span>
+      </div>
+      <div class="save-bar-actions">
+        <button type="button" class="btn btn-ghost" id="discardBtn">Verwerfen</button>
+        <button type="button" class="btn btn-primary" id="saveBtn">Änderungen speichern</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Digest preview modal -->
+  <div class="modal-backdrop" id="previewModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+      <div class="modal-head">
+        <h3 id="previewTitle">Digest-Vorschau</h3>
+        <button type="button" class="btn btn-ghost" id="closePreviewBtn">Schließen</button>
+      </div>
+      <div class="digest-preview-box" id="previewContent"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/voduploader/static/common.js?v=20261220"></script>
+  <script src="/voduploader/static/settings.js?v=20261220"></script>
+</body>
+</html>
