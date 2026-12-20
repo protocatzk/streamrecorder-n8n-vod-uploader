@@ -1,0 +1,187 @@
+import json
+import os
+import stat
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from tests.test_helpers import FakeRequest, load_isolated_main
+
+
+class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.main, self._tmpdir = load_isolated_main()
+        self.state_dir = self.main.STATE_DIR
+        self.main.state.configure_persistence(self.state_dir)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_internal_api_auth_checks(self) -> None:
+        # Wenn INTERNAL_API_TOKEN leer ist, bleiben interne Routen kompatibel.
+        with mock.patch.object(self.main, "INTERNAL_API_TOKEN", None):
+            self.assertTrue(self.main.is_internal_authorized(FakeRequest(path="/upload")))
+            # Dashboard-Prefix verlangt TROTZDEM eine gültige Session.
+            self.assertIsNotNone(self.main.check_rss_auth(FakeRequest(path="/voduploader/rss/check")))
+            self.assertEqual(self.main.check_rss_auth(FakeRequest(path="/voduploader/rss/check")).status, 401)
+            self.assertIsNone(self.main.check_rss_auth(FakeRequest(path="/rss/check")))
+
+        with mock.patch.object(self.main, "INTERNAL_API_TOKEN", "s3cr3t-token"):
+            self.assertFalse(self.main.is_internal_authorized(FakeRequest(path="/upload")))
+            self.assertFalse(
+                self.main.is_internal_authorized(FakeRequest(path="/upload", headers={"X-API-Token": "wrong"}))
+            )
+            self.assertTrue(
+                self.main.is_internal_authorized(
+                    FakeRequest(path="/upload", headers={"X-API-Token": "s3cr3t-token"})
+                )
+            )
+            self.assertTrue(
+                self.main.is_internal_authorized(
+                    FakeRequest(path="/upload", headers={"Authorization": "Bearer s3cr3t-token"})
+                )
+            )
+            self.assertEqual(self.main.check_rss_auth(FakeRequest(path="/rss/status")).status, 401)
+
+    async def test_handle_upload_distinguishes_running_vs_already_done(self) -> None:
+        payload = {"source": "streamrecorder", "recording_id": "dup-1", "download_url": "https://example.invalid/x.mp4"}
+        key = self.main.JOB_STORE.key_for(payload)
+
+        with mock.patch.object(self.main, "INTERNAL_API_TOKEN", "tok"):
+            unauth = await self.main.handle_upload(FakeRequest(payload=payload, path="/upload"))
+            self.assertEqual(unauth.status, 401)
+
+            self.main.state.job_running.add(key)
+            resp_running = await self.main.handle_upload(
+                FakeRequest(payload=payload, path="/upload", headers={"X-API-Token": "tok"})
+            )
+            self.assertEqual(resp_running.status, 202)
+            self.assertEqual(resp_running.body["status"], "duplicate")
+            self.assertEqual(resp_running.body["reason"], "running")
+            self.main.state.job_running.discard(key)
+
+            self.main.JOB_STORE._done[key] = time.time()
+            resp_done = await self.main.handle_upload(
+                FakeRequest(payload=payload, path="/upload", headers={"X-API-Token": "tok"})
+            )
+            self.assertEqual(resp_done.status, 202)
+            self.assertEqual(resp_done.body["status"], "duplicate")
+            self.assertEqual(resp_done.body["reason"], "already_done")
+
+    async def test_persistent_sessions_and_cancelled_jobs_survive_restart(self) -> None:
+        now = time.time()
+        self.main.state.active_sessions = {
+            "valid-sid": {"user": "@tester", "expires_at": now + 3600},
+            "expired-sid": {"user": "@old", "expires_at": now - 10},
+        }
+        await self.main.state.asave_sessions()
+
+        # Restriktive Rechte auf sessions.json (0600)
+        mode = stat.S_IMODE(os.stat(self.main.state.sessions_file).st_mode)
+        self.assertEqual(mode, 0o600)
+
+        self.main.state.cancelled_jobs = {
+            "recent-cancel": now,
+            "expired-cancel": now - (self.main.CANCELLED_MARKER_TTL + 60),
+        }
+        await self.main.state.asave_cancelled_jobs()
+
+        # Neustart simulieren: neue BotState-Instanz lädt denselben Temp-STATE_DIR.
+        restarted = self.main.BotState()
+        restarted.configure_persistence(self.state_dir)
+
+        self.assertIn("valid-sid", restarted.active_sessions)
+        self.assertNotIn("expired-sid", restarted.active_sessions)
+        self.assertIn("recent-cancel", restarted.cancelled_jobs)
+        self.assertNotIn("expired-cancel", restarted.cancelled_jobs)
+
+    async def test_process_job_forward_failure_marks_failed_and_resume_finishes(self) -> None:
+        payload = {
+            "source": "streamrecorder",
+            "recording_id": "fwd-1",
+            "download_url": "https://example.invalid/stream.mp4",
+            "streamer": "TestStreamer",
+            "title": "Test Title",
+            "chat_id": "-1001111111111",
+            "forum_chat_id": "-1002222222222",
+        }
+        key = self.main.JOB_STORE.key_for(payload)
+
+        fake_client = SimpleNamespace()
+        async def _fake_download(url, output_path, **kw):
+            with open(output_path, "wb") as fh:
+                fh.write(b"fake-video-bytes")
+
+        async def _fake_fast_upload(**kw):
+            return object()
+
+        async def _fake_send_file(**kw):
+            return SimpleNamespace(id=501)
+
+        fake_client.send_file = _fake_send_file
+        self.main.state.telegram_client = fake_client
+
+        # 1. Lauf: Download & Upload klappen, Forum-Weiterleitung schlägt fehl.
+        with (
+            mock.patch.object(self.main, "download_file", _fake_download),
+            mock.patch.object(self.main, "get_video_metadata", mock.AsyncMock(return_value={"duration": 10, "width": 1280, "height": 720})),
+            mock.patch.object(self.main, "fast_upload_file", _fake_fast_upload),
+            mock.patch.object(self.main.topic_manager, "get_or_create_topic", mock.AsyncMock(return_value=77)),
+            mock.patch.object(self.main.topic_manager, "forward_messages_to_topic", mock.AsyncMock(side_effect=RuntimeError("forum down"))),
+        ):
+            res, status = await self.main.process_job(payload, job_key=key)
+
+        self.assertEqual(status, 500)
+        self.assertIn("forum down", res["error"])
+        self.assertFalse(self.main.JOB_STORE.is_done(key))
+        saved = self.main.JOB_STORE.get(key)
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["uploaded_message_ids"], [501])
+        self.assertEqual(saved["parts"][0]["message_id"], 501)
+        self.assertTrue(os.path.exists(saved["video_path"]))
+
+        # 2. Lauf (Retry): Download und Upload MÜSSEN übersprungen werden, nur Forwarding läuft.
+        dl_mock = mock.AsyncMock(side_effect=AssertionError("Download sollte übersprungen werden"))
+        up_mock = mock.AsyncMock(side_effect=AssertionError("Upload sollte übersprungen werden"))
+        with (
+            mock.patch.object(self.main, "download_file", dl_mock),
+            mock.patch.object(self.main, "fast_upload_file", up_mock),
+            mock.patch.object(self.main.topic_manager, "get_or_create_topic", mock.AsyncMock(return_value=77)),
+            mock.patch.object(self.main.topic_manager, "forward_messages_to_topic", mock.AsyncMock(return_value=[901])),
+        ):
+            res2, status2 = await self.main.process_job(payload, job_key=key)
+
+        self.assertEqual(status2, 200)
+        self.assertEqual(res2["status"], "success")
+        self.assertEqual(res2["forwarded_message_ids"], [901])
+        self.assertTrue(self.main.JOB_STORE.is_done(key))
+        dl_mock.assert_not_called()
+        up_mock.assert_not_called()
+
+        with open(self.main.JOB_STORE.vod_index_file, "r", encoding="utf-8") as fh:
+            rows = [json.loads(line) for line in fh if line.strip()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["message_id"], 901)
+
+    async def test_resume_pending_jobs_skips_persisted_cancelled_job(self) -> None:
+        key = "streamrecorder:cancelled-before-restart"
+        await self.main.JOB_STORE.acreate(key, {"download_url": "https://example.invalid/c.mp4"}, "cancelled-1")
+        self.main.remember_cancelled(key)
+
+        # Neuer BotState lädt den Marker vom Dateisystem.
+        self.main.state.cancelled_jobs.clear()
+        self.main.state.load_persistent_state()
+
+        process_mock = mock.AsyncMock()
+        with (
+            mock.patch.object(self.main.asyncio, "sleep", mock.AsyncMock()),
+            mock.patch.object(self.main, "process_job", process_mock),
+        ):
+            await self.main.resume_pending_jobs()
+
+        process_mock.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -377,6 +378,7 @@ class RssArchiver:
         self.max_retries_per_poll = max(0, int(max_retries_per_poll))
 
         self._lock = asyncio.Lock()
+        self._save_lock = threading.Lock()
         self._task: asyncio.Task | None = None
         self._manual_task: asyncio.Task | None = None
         self._worker_task: asyncio.Task | None = None
@@ -457,23 +459,39 @@ class RssArchiver:
             logger.info("RSS-State migriert: %d zuvor verworfene Item(s) wieder aktiviert.", changed)
         return True
 
-    def _save_state(self) -> None:
-        try:
-            items = self._state.get("items", {})
-            if len(items) > 20000:
-                newest = sorted(items.items(), key=lambda kv: kv[1].get("t", 0), reverse=True)[:20000]
-                self._state["items"] = dict(newest)
+    def _serialize_state(self) -> str:
+        items = self._state.get("items", {})
+        if len(items) > 20000:
+            newest = sorted(items.items(), key=lambda kv: kv[1].get("t", 0), reverse=True)[:20000]
+            self._state["items"] = dict(newest)
+        return json.dumps(self._state, ensure_ascii=False)
+
+    def _write_state_payload(self, payload: str) -> None:
+        with self._save_lock:
             directory = os.path.dirname(self.state_file) or "."
             os.makedirs(directory, exist_ok=True)
             temp_file = f"{self.state_file}.tmp"
             with open(temp_file, "w", encoding="utf-8") as handle:
-                json.dump(self._state, handle, ensure_ascii=False)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
             try:
                 os.replace(temp_file, self.state_file)
             except OSError:
                 shutil.copyfile(temp_file, self.state_file)
                 if os.path.exists(temp_file):
                     os.remove(temp_file)
+
+    def _save_state(self) -> None:
+        try:
+            self._write_state_payload(self._serialize_state())
+        except Exception as exc:
+            logger.warning("Konnte RSS-State '%s' nicht schreiben: %s", self.state_file, exc)
+
+    async def _save_state_async(self) -> None:
+        try:
+            payload = self._serialize_state()
+            await asyncio.to_thread(self._write_state_payload, payload)
         except Exception as exc:
             logger.warning("Konnte RSS-State '%s' nicht schreiben: %s", self.state_file, exc)
 
@@ -1021,7 +1039,7 @@ class RssArchiver:
             finally:
                 self._queued_keys.discard(item.key)
                 self._worker_busy = False
-                self._save_state()
+                await self._save_state_async()
 
     async def poll(self, trigger: str = "auto", backfill_limit: int = 0) -> dict:
         if self._lock.locked():
@@ -1060,7 +1078,7 @@ class RssArchiver:
                 expired = self._expire_state_items()
                 if expired:
                     summary["expired"] = expired
-                    self._save_state()
+                    await self._save_state_async()
 
                 feeds = self.load_feeds()
                 summary["feeds"] = len(feeds)
@@ -1123,7 +1141,7 @@ class RssArchiver:
                         self._mark(item, "baseline")
                     self._state["initialized"] = True
                     summary["baselined"] = len(items_sorted)
-                    self._save_state()
+                    await self._save_state_async()
                     if not self.initial_backfill and not backfill_limit:
                         logger.info(
                             "RSS-Erstlauf: %d vorhandene Items als gesehen markiert (kein Backfill).",
@@ -1237,7 +1255,7 @@ class RssArchiver:
                     )
 
                 self._prune_state()
-                self._save_state()
+                await self._save_state_async()
                 summary["finished_at"] = time.time()
                 self.last_summary = summary
                 logger.info(

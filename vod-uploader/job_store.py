@@ -7,11 +7,13 @@ Deploy laufende Uploads nicht mehr verwirft.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import shutil
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -55,6 +57,7 @@ class JobStore:
         self.done_ttl = max(1, done_ttl_days) * 86400
         self.stale_seconds = max(1, stale_days) * 86400
         self.failed_ttl = max(1, failed_ttl_days) * 86400
+        self._io_lock = threading.Lock()
 
         os.makedirs(self.jobs_dir, exist_ok=True)
         self._jobs: Dict[str, Dict[str, Any]] = self._read(self.jobs_file, {})
@@ -72,19 +75,44 @@ class JobStore:
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return default
 
-    def _write(self, path: str, data: Any) -> None:
+    def _write_payload(self, path: str, payload: str) -> None:
         tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=1)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
+        with self._io_lock:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(tmp_path, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+
+    def _append_line(self, path: str, line: str) -> None:
+        with self._io_lock:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+                fh.flush()
+
+    def _write(self, path: str, data: Any) -> None:
+        payload = json.dumps(data, ensure_ascii=False, indent=1)
+        self._write_payload(path, payload)
 
     def _save_jobs(self) -> None:
         self._write(self.jobs_file, self._jobs)
 
+    async def _save_jobs_async(self) -> None:
+        payload = json.dumps(self._jobs, ensure_ascii=False, indent=1)
+        await asyncio.to_thread(self._write_payload, self.jobs_file, payload)
+
     def _save_done(self) -> None:
         self._write(self.done_file, self._done)
+
+    async def _save_done_async(self) -> None:
+        payload = json.dumps(self._done, ensure_ascii=False, indent=1)
+        await asyncio.to_thread(self._write_payload, self.done_file, payload)
 
     # -------------------------------------------------------------- lookup
     @staticmethod
@@ -111,12 +139,8 @@ class JobStore:
         return records
 
     # -------------------------------------------------------------- mutate
-    def create(self, key: str, payload: Dict[str, Any], job_id: str) -> Dict[str, Any]:
-        existing = self.get(key)
-        if existing:
-            return existing
-
-        record = {
+    def _new_record(self, key: str, payload: Dict[str, Any], job_id: str) -> Dict[str, Any]:
+        return {
             "key": key,
             "job_id": job_id,
             "payload": payload,
@@ -134,9 +158,27 @@ class JobStore:
             "created_at": utcnow(),
             "updated_at": utcnow(),
         }
+
+    def create(self, key: str, payload: Dict[str, Any], job_id: str) -> Dict[str, Any]:
+        existing = self.get(key)
+        if existing:
+            return existing
+
+        record = self._new_record(key, payload, job_id)
         os.makedirs(record["job_dir"], exist_ok=True)
         self._jobs[key] = record
         self._save_jobs()
+        return json.loads(json.dumps(record))
+
+    async def acreate(self, key: str, payload: Dict[str, Any], job_id: str) -> Dict[str, Any]:
+        existing = self.get(key)
+        if existing:
+            return existing
+
+        record = self._new_record(key, payload, job_id)
+        await asyncio.to_thread(os.makedirs, record["job_dir"], exist_ok=True)
+        self._jobs[key] = record
+        await self._save_jobs_async()
         return json.loads(json.dumps(record))
 
     def update(self, key: str, **fields: Any) -> Dict[str, Any]:
@@ -146,6 +188,15 @@ class JobStore:
         record.update(fields)
         record["updated_at"] = utcnow()
         self._save_jobs()
+        return json.loads(json.dumps(record))
+
+    async def aupdate(self, key: str, **fields: Any) -> Dict[str, Any]:
+        record = self._jobs.get(key)
+        if record is None:
+            raise KeyError(key)
+        record.update(fields)
+        record["updated_at"] = utcnow()
+        await self._save_jobs_async()
         return json.loads(json.dumps(record))
 
     def mark_running(self, key: str, stage: str | None = None) -> Dict[str, Any]:
@@ -160,6 +211,18 @@ class JobStore:
             fields["stage"] = stage
         return self.update(key, **fields)
 
+    async def amark_running(self, key: str, stage: str | None = None) -> Dict[str, Any]:
+        record = self._jobs.get(key)
+        attempts = int((record or {}).get("attempts") or 0) + 1
+        fields: Dict[str, Any] = {
+            "status": "running",
+            "attempts": attempts,
+            "error": None,
+        }
+        if stage:
+            fields["stage"] = stage
+        return await self.aupdate(key, **fields)
+
     def complete(self, key: str, status: str = "done", remember: bool = True) -> None:
         record = self._jobs.pop(key, None)
         if record is not None:
@@ -169,23 +232,46 @@ class JobStore:
             self._save_done()
         self.remove_job_dir(key)
 
+    async def acomplete(self, key: str, status: str = "done", remember: bool = True) -> None:
+        record = self._jobs.pop(key, None)
+        if record is not None:
+            await self._save_jobs_async()
+        if remember:
+            self._done[key] = time.time()
+            await self._save_done_async()
+        await asyncio.to_thread(self.remove_job_dir, key)
+
     def append_vod_index(self, entry: Dict[str, Any]) -> None:
         """Schreibt einen abgeschlossenen Forum-Upload in den persistenten VOD-Suchindex."""
         try:
             payload = dict(entry)
             payload.setdefault("finished_at", utcnow())
             line = json.dumps(payload, ensure_ascii=False)
-            with open(self.vod_index_file, "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-                fh.flush()
+            self._append_line(self.vod_index_file, line)
+        except Exception:
+            pass
+
+    async def aappend_vod_index(self, entry: Dict[str, Any]) -> None:
+        """Schreibt einen abgeschlossenen Forum-Upload nicht-blockierend in den VOD-Suchindex."""
+        try:
+            payload = dict(entry)
+            payload.setdefault("finished_at", utcnow())
+            line = json.dumps(payload, ensure_ascii=False)
+            await asyncio.to_thread(self._append_line, self.vod_index_file, line)
         except Exception:
             pass
 
     def fail(self, key: str, error: str) -> None:
         self.update(key, status="failed", error=str(error)[:1000])
 
+    async def afail(self, key: str, error: str) -> None:
+        await self.aupdate(key, status="failed", error=str(error)[:1000])
+
     def touch(self, key: str) -> None:
         self.update(key)
+
+    async def atouch(self, key: str) -> None:
+        await self.aupdate(key)
 
     # ------------------------------------------------------------- cleanup
     def remove_job_dir(self, key: str) -> None:

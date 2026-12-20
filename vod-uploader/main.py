@@ -11,6 +11,7 @@ import secrets
 import json
 import html
 import hmac
+import threading
 import collections
 from datetime import datetime
 import aiohttp
@@ -81,6 +82,8 @@ UPLOAD_TARGET_PART_GB_RAW = os.getenv('UPLOAD_TARGET_PART_GB', '').strip()
 PARALLEL_WORKERS = int(os.getenv('PARALLEL_UPLOAD_WORKERS', '3'))
 FFMPEG_THREADS = int(os.getenv('FFMPEG_THREADS', '2'))
 ALLOWED_DASHBOARD_USERS = os.getenv('ALLOWED_DASHBOARD_USERS', '@Ripperchieff,@x42067')
+DASHBOARD_PUBLIC_URL = os.getenv('DASHBOARD_PUBLIC_URL', 'https://02njtne.cserverhost.cloud/voduploader').strip().rstrip('/')
+TELEGRAM_CHANNEL_USERNAME = os.getenv('TELEGRAM_CHANNEL_USERNAME', 'RippersArchiv').strip().lstrip('@')
 INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '').strip() or None
 ALERT_CHAT_ID = os.getenv('ALERT_CHAT_ID', '').strip() or None
 ALERT_COOLDOWN_SECONDS = max(60, int(os.getenv('ALERT_COOLDOWN_SECONDS', '21600')))
@@ -216,7 +219,6 @@ class BotState:
         self.log_buffer: collections.deque = collections.deque(maxlen=60)
         self.pending_auth: dict = {}
         self.active_sessions: dict = {}
-        self.sse_queues: set[asyncio.Queue] = set()
         self.n8n_last_trigger: dict[str, float] = {}
         self.job_running: set[str] = set()
         self.job_events: dict[str, asyncio.Event] = {}
@@ -227,6 +229,129 @@ class BotState:
         self.cancelled_jobs: dict[str, float] = {}
         self.alert_cooldowns: dict[str, float] = {}
         self.shutting_down: bool = False
+        self._state_io_lock = threading.Lock()
+        self.sessions_file: str | None = None
+        self.cancelled_file: str | None = None
+
+    def configure_persistence(self, state_dir: str) -> None:
+        self.sessions_file = os.path.join(state_dir, "sessions.json")
+        self.cancelled_file = os.path.join(state_dir, "cancelled_jobs.json")
+        self.load_persistent_state()
+
+    def _read_json_file(self, path: str | None) -> dict:
+        if not path:
+            return {}
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return {}
+
+    def _write_json_atomic(self, path: str, payload: str, mode: int | None = None) -> None:
+        tmp_path = f"{path}.tmp"
+        with self._state_io_lock:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if mode is not None:
+                try:
+                    os.chmod(tmp_path, mode)
+                except OSError:
+                    pass
+            os.replace(tmp_path, path)
+
+    def _prune_sessions(self) -> bool:
+        now = time.time()
+        removed = False
+        for sid, info in list(self.active_sessions.items()):
+            try:
+                expires_at = float((info or {}).get("expires_at", 0))
+            except (TypeError, ValueError):
+                expires_at = 0.0
+            if expires_at <= now:
+                self.active_sessions.pop(sid, None)
+                removed = True
+        return removed
+
+    def _prune_cancelled_jobs(self) -> bool:
+        now = time.time()
+        removed = False
+        for old_key, ts in list(self.cancelled_jobs.items()):
+            try:
+                marker_ts = float(ts)
+            except (TypeError, ValueError):
+                marker_ts = 0.0
+            if now - marker_ts > CANCELLED_MARKER_TTL:
+                self.cancelled_jobs.pop(old_key, None)
+                removed = True
+        return removed
+
+    def load_persistent_state(self) -> None:
+        sessions_raw = self._read_json_file(self.sessions_file)
+        if sessions_raw:
+            self.active_sessions = {
+                str(sid): info
+                for sid, info in sessions_raw.items()
+                if isinstance(info, dict)
+            }
+            if self._prune_sessions():
+                self.save_sessions()
+        cancelled_raw = self._read_json_file(self.cancelled_file)
+        if cancelled_raw:
+            loaded_cancelled: dict[str, float] = {}
+            for key, ts in cancelled_raw.items():
+                try:
+                    loaded_cancelled[str(key)] = float(ts)
+                except (TypeError, ValueError):
+                    continue
+            self.cancelled_jobs = loaded_cancelled
+            if self._prune_cancelled_jobs():
+                self.save_cancelled_jobs()
+
+    def save_sessions(self) -> None:
+        if not self.sessions_file:
+            return
+        self._prune_sessions()
+        payload = json.dumps(self.active_sessions, ensure_ascii=False)
+        try:
+            self._write_json_atomic(self.sessions_file, payload, mode=0o600)
+        except OSError as exc:
+            logger.warning(f"Konnte Dashboard-Sessions nicht speichern: {exc}")
+
+    async def asave_sessions(self) -> None:
+        if not self.sessions_file:
+            return
+        self._prune_sessions()
+        payload = json.dumps(self.active_sessions, ensure_ascii=False)
+        try:
+            await asyncio.to_thread(self._write_json_atomic, self.sessions_file, payload, 0o600)
+        except OSError as exc:
+            logger.warning(f"Konnte Dashboard-Sessions nicht speichern: {exc}")
+
+    def save_cancelled_jobs(self) -> None:
+        if not self.cancelled_file:
+            return
+        self._prune_cancelled_jobs()
+        payload = json.dumps(self.cancelled_jobs, ensure_ascii=False)
+        try:
+            self._write_json_atomic(self.cancelled_file, payload)
+        except OSError as exc:
+            logger.warning(f"Konnte Abbruch-Marker nicht speichern: {exc}")
+
+    async def asave_cancelled_jobs(self) -> None:
+        if not self.cancelled_file:
+            return
+        self._prune_cancelled_jobs()
+        payload = json.dumps(self.cancelled_jobs, ensure_ascii=False)
+        try:
+            await asyncio.to_thread(self._write_json_atomic, self.cancelled_file, payload)
+        except OSError as exc:
+            logger.warning(f"Konnte Abbruch-Marker nicht speichern: {exc}")
 
 state = BotState()
 
@@ -311,15 +436,15 @@ def get_split_limits() -> tuple[int, int]:
     return threshold, target
 
 
-def remember_cancelled(key: str) -> None:
+def remember_cancelled(key: str, persist: bool = True) -> None:
     now = time.time()
-    for old_key, ts in list(state.cancelled_jobs.items()):
-        if now - ts > CANCELLED_MARKER_TTL:
-            del state.cancelled_jobs[old_key]
+    state._prune_cancelled_jobs()
     for old_key, ts in list(state.job_cancel_requested.items()):
         if now - ts > CANCELLED_MARKER_TTL:
             del state.job_cancel_requested[old_key]
     state.cancelled_jobs[key] = now
+    if persist:
+        state.save_cancelled_jobs()
 
 
 async def _force_cancel_later(key: str) -> None:
@@ -755,14 +880,15 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
         state.job_tasks[key] = task
     # Marker eines frueheren Abbruchs entfernen, damit ein erneuter Upload startet.
     state.job_cancel_requested.pop(key, None)
-    state.cancelled_jobs.pop(key, None)
+    if state.cancelled_jobs.pop(key, None) is not None:
+        await state.asave_cancelled_jobs()
 
     recording_id = str(data.get("recording_id", ""))
     job_id = recording_id or str(uuid.uuid4())[:8]
 
     record = JOB_STORE.get(key)
     if record is None:
-        record = JOB_STORE.create(key, data, job_id)
+        record = await JOB_STORE.acreate(key, data, job_id)
     else:
         job_id = record.get("job_id") or job_id
         data = {**record.get("payload", {}), **data}
@@ -813,7 +939,8 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
         timer = state.job_cancel_timers.pop(key, None)
         if timer is not None:
             timer.cancel()
-        remember_cancelled(key)
+        remember_cancelled(key, persist=False)
+        await state.asave_cancelled_jobs()
 
         deleted = 0
         delete_client = get_upload_client() or state.telegram_client
@@ -864,7 +991,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             state.active_job = None
 
         try:
-            JOB_STORE.complete(key, remember=False)
+            await JOB_STORE.acomplete(key, remember=False)
         except Exception as store_err:
             logger.warning(f"[{job_id}] Konnte Job-State nach Abbruch nicht aufräumen: {store_err}")
         logger.info(f"[{job_id}] Job abgebrochen: {reason}")
@@ -879,7 +1006,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             state.job_active.add(key)
             logger.info(f"[{job_id}] Bearbeitung gestartet! (Verbleibend in Queue: {state.waiting_count})")
 
-            record = JOB_STORE.mark_running(key)
+            record = await JOB_STORE.amark_running(key)
             saved_parts = record.get("parts") or []
             need_download = not (
                 record.get("downloaded")
@@ -888,7 +1015,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             )
             if not need_download:
                 logger.info(f"[{job_id}] Download-Datei bereits vorhanden, ueberspringe Download.")
-                JOB_STORE.update(key, stage="splitting")
+                await JOB_STORE.aupdate(key, stage="splitting")
 
             raw_chat_id = data.get("chat_id", DEFAULT_CHAT_ID)
             try:
@@ -983,7 +1110,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     if state.active_job and state.active_job.get("job_id") == job_id:
                         state.active_job['stage'] = 'waiting'
                         state.active_job['stage_label'] = str(live_err)
-                    JOB_STORE.complete(key, status="live", remember=False)
+                    await JOB_STORE.acomplete(key, status="live", remember=False)
                     return {
                         "status": "live",
                         "job_id": job_id,
@@ -1000,7 +1127,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                             state.active_job['stage_label'] = "notube-Captcha – Retry folgt"
                         keep_files = True
                         try:
-                            JOB_STORE.fail(key, str(dl_err))
+                            await JOB_STORE.afail(key, str(dl_err))
                         except Exception as store_err:
                             logger.warning(
                                 f"[{job_id}] Konnte Job-State nicht speichern: {store_err}"
@@ -1020,7 +1147,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                         if state.active_job and state.active_job.get("job_id") == job_id:
                             state.active_job['stage'] = 'waiting'
                             state.active_job['stage_label'] = "Wartet auf Stream-Ende"
-                        JOB_STORE.complete(key, status="live", remember=False)
+                        await JOB_STORE.acomplete(key, status="live", remember=False)
                         return {
                             "status": "live",
                             "job_id": job_id,
@@ -1039,7 +1166,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                         if state.active_job and state.active_job.get("job_id") == job_id:
                             state.active_job['stage'] = 'skipped'
                             state.active_job['stage_label'] = "Übersprungen (dauerhafter Fehler)"
-                        JOB_STORE.complete(key, status="skipped", remember=False)
+                        await JOB_STORE.acomplete(key, status="skipped", remember=False)
                         return {
                             "status": "skipped",
                             "permanent": True,
@@ -1061,7 +1188,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                         )
                     keep_files = True
                     try:
-                        JOB_STORE.fail(key, str(dl_err))
+                        await JOB_STORE.afail(key, str(dl_err))
                     except Exception as store_err:
                         logger.warning(f"[{job_id}] Konnte Job-State nicht speichern: {store_err}")
                     logger.warning(
@@ -1085,11 +1212,11 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     }, 200
 
                 if not os.path.exists(temp_video):
-                    JOB_STORE.complete(key, status="skipped", remember=False)
+                    await JOB_STORE.acomplete(key, status="skipped", remember=False)
                     return {"status": "skipped", "job_id": job_id, "message": "Download-Datei fehlt."}, 200
 
                 actual_size = os.path.getsize(temp_video)
-                JOB_STORE.update(
+                await JOB_STORE.aupdate(
                     key,
                     downloaded=True,
                     downloaded_size=actual_size,
@@ -1203,7 +1330,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                 display_filename_single = f"{clean_streamer}_{job_id}.mp4"
                 upload_files.append({"path": temp_video, "caption": caption, "filename": display_filename_single})
 
-            JOB_STORE.update(key, parts=upload_files, stage="uploading")
+            await JOB_STORE.aupdate(key, parts=upload_files, stage="uploading")
             if saved_parts:
                 logger.info(f"[{job_id}] Setze Upload mit {len(upload_files)} gespeicherten Teil(en) fort.")
 
@@ -1320,7 +1447,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
 
                 uploaded_message_ids.append(msg.id)
                 part["message_id"] = msg.id
-                JOB_STORE.update(key, parts=upload_files, uploaded_message_ids=uploaded_message_ids)
+                await JOB_STORE.aupdate(key, parts=upload_files, uploaded_message_ids=uploaded_message_ids)
                 logger.info(f"[{job_id}] Upload erfolgreich! Message ID: {msg.id}")
 
             # 4b. Weiterleiten in Forum-Supergruppe und Topic-Sortierung (falls konfiguriert)
@@ -1347,7 +1474,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                         topic_id=target_topic_id,
                         drop_author=FORWARD_DROP_AUTHOR
                     )
-                    JOB_STORE.update(key, forum_message_ids=forum_message_ids, topic_id=target_topic_id)
+                    await JOB_STORE.aupdate(key, forum_message_ids=forum_message_ids, topic_id=target_topic_id)
                     logger.info(f"[{job_id}] Video-Nachricht(en) erfolgreich in Forum {forum_chat_id} (Topic '{topic_title}' [ID {target_topic_id}]) weitergeleitet.")
                 except Exception as fwd_err:
                     logger.error(f"[{job_id}] Fehler beim Weiterleiten in Forum-Topic: {fwd_err}", exc_info=True)
@@ -1398,7 +1525,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                 state.active_job = None
 
             if target_topic_id and forum_message_ids:
-                JOB_STORE.append_vod_index({
+                await JOB_STORE.aappend_vod_index({
                     "key": key,
                     "job_id": job_id,
                     "forum_chat_id": str(forum_chat_id),
@@ -1414,7 +1541,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                     "recorded_at": recorded_at,
                 })
 
-            JOB_STORE.complete(key)
+            await JOB_STORE.acomplete(key)
             return {
                 "status": "success",
                 "message_id": uploaded_message_ids[0],
@@ -1450,7 +1577,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
     except Exception as e:
         keep_files = True
         try:
-            JOB_STORE.fail(key, str(e))
+            await JOB_STORE.afail(key, str(e))
         except Exception as store_err:
             logger.warning(f"[{job_id}] Konnte Job-State nicht speichern: {store_err}")
         logger.error(f"[{job_id}] Fehler bei Verarbeitung: {e}", exc_info=True)
@@ -1534,9 +1661,12 @@ async def handle_upload(request):
         return web.json_response({"error": "Invalid JSON"}, status=400)
 
     key = JOB_STORE.key_for(data)
-    if JOB_STORE.is_done(key) or key in state.job_running:
-        logger.info(f"[{key}] Doppelter Upload-Request ignoriert (Job laeuft bereits oder ist abgeschlossen).")
-        return web.json_response({"status": "duplicate", "key": key}, status=202)
+    if key in state.job_running:
+        logger.info(f"[{key}] Doppelter Upload-Request ignoriert (Job laeuft bereits).")
+        return web.json_response({"status": "duplicate", "reason": "running", "key": key}, status=202)
+    if JOB_STORE.is_done(key):
+        logger.info(f"[{key}] Doppelter Upload-Request ignoriert (Job bereits abgeschlossen).")
+        return web.json_response({"status": "duplicate", "reason": "already_done", "key": key}, status=202)
 
     payload, status = await process_job(data)
     return web.json_response(payload, status=status)
@@ -1854,6 +1984,7 @@ def get_authed_session(request):
         return None
     if time.time() > session.get("expires_at", 0):
         state.active_sessions.pop(session_id, None)
+        state.save_sessions()
         return None
     return session
 
@@ -1964,11 +2095,16 @@ def build_topics_payload(chat_id: str) -> dict:
     topics = []
     for topic_id, aliases in groups.items():
         aliases = sorted(aliases, key=lambda a: a.lower())
+        if TELEGRAM_CHANNEL_USERNAME:
+            topic_link = f"https://t.me/{TELEGRAM_CHANNEL_USERNAME}/{topic_id}"
+        else:
+            chat_num = chat_id[4:] if chat_id.startswith("-100") else chat_id.lstrip("-")
+            topic_link = f"https://t.me/c/{chat_num}/{topic_id}"
         topics.append({
             "topic_id": topic_id,
             "name": choose_topic_display_name(aliases),
             "aliases": aliases,
-            "link": f"https://t.me/RippersArchiv/{topic_id}",
+            "link": topic_link,
         })
     topics.sort(key=lambda row: row["name"].lower())
 
@@ -2189,6 +2325,7 @@ async def handle_auth_check(request):
             "expires_at": time.time() + (86400 * 30)  # 30 Tage gültig
         }
         del state.pending_auth[token]
+        await state.asave_sessions()
         resp = web.json_response({"status": "approved", "user": user_name})
         resp.set_cookie("vod_session", session_id, max_age=86400 * 30, path="/", secure=True, httponly=True, samesite="Lax")
         return resp
@@ -2199,6 +2336,7 @@ async def handle_logout(request):
     session_id = request.cookies.get("vod_session")
     if session_id and session_id in state.active_sessions:
         del state.active_sessions[session_id]
+        await state.asave_sessions()
     resp = web.json_response({"status": "ok"})
     resp.del_cookie("vod_session", path="/")
     return resp
@@ -2238,9 +2376,6 @@ async def handle_dashboard_events(request):
     )
     await response.prepare(request)
 
-    queue = asyncio.Queue()
-    state.sse_queues.add(queue)
-
     try:
         topic_count = count_mapped_topics()
         init_data = {
@@ -2273,8 +2408,6 @@ async def handle_dashboard_events(request):
             await response.write(f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode('utf-8'))
     except (asyncio.CancelledError, ConnectionResetError):
         pass
-    finally:
-        state.sse_queues.discard(queue)
 
     return response
 
@@ -2301,6 +2434,7 @@ async def resume_pending_jobs():
 
 
 async def on_startup(app):
+    state.configure_persistence(STATE_DIR)
     session_dir = os.path.dirname(BOT_SESSION_FILE)
     if session_dir:
         os.makedirs(session_dir, exist_ok=True)
@@ -2408,7 +2542,7 @@ async def on_startup(app):
         if not token or token not in state.pending_auth:
             await event.respond(
                 f"👋 Hallo {first_name}!\n\n"
-                f"Ich bin dein VOD-Uploader Bot. Rufe `https://02njtne.cserverhost.cloud/voduploader` im Browser auf, um dich am Dashboard anzumelden."
+                f"Ich bin dein VOD-Uploader Bot. Rufe `{DASHBOARD_PUBLIC_URL}` im Browser auf, um dich am Dashboard anzumelden."
             )
             return
 
@@ -2422,7 +2556,7 @@ async def on_startup(app):
         await event.respond(
             f"🔐 **Login-Anfrage für VOD Dashboard**\n\n"
             f"👤 Account: `@{username or sender.id}`\n"
-            f"🌐 URL: `https://02njtne.cserverhost.cloud/voduploader`\n"
+            f"🌐 URL: `{DASHBOARD_PUBLIC_URL}`\n"
             f"⏱ Gültig für 5 Minuten.\n\n"
             f"Möchtest du diese Anmeldung jetzt freigeben?",
             buttons=buttons
