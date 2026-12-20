@@ -48,7 +48,14 @@ def make_key(data: Dict[str, Any]) -> str:
 class JobStore:
     """Atomarer JSON-Store fuer Job-Metadaten plus Job-Verzeichnisse."""
 
-    def __init__(self, base_dir: str, done_ttl_days: int = 14, stale_days: int = 3, failed_ttl_days: int = 30):
+    def __init__(
+        self,
+        base_dir: str,
+        done_ttl_days: int = 14,
+        stale_days: int = 3,
+        failed_ttl_days: int = 30,
+        db: Any = None,
+    ):
         self.base_dir = os.path.abspath(base_dir)
         self.jobs_dir = os.path.join(self.base_dir, "jobs")
         self.jobs_file = os.path.join(self.base_dir, "jobs.json")
@@ -58,14 +65,22 @@ class JobStore:
         self.stale_seconds = max(1, stale_days) * 86400
         self.failed_ttl = max(1, failed_ttl_days) * 86400
         self._io_lock = threading.Lock()
+        self.db = db
 
         os.makedirs(self.jobs_dir, exist_ok=True)
-        self._jobs: Dict[str, Dict[str, Any]] = self._read(self.jobs_file, {})
-        self._done: Dict[str, float] = self._read(self.done_file, {})
-        self._prune_done()
-        self._save_done()
-        self._prune_failed()
-        self._prune_dirs()
+        if self.db is not None:
+            self._jobs: Dict[str, Dict[str, Any]] = self.db.list_jobs()
+            self._done: Dict[str, float] = self.db.list_done()
+            self._prune_done()
+            self._prune_failed()
+            self._prune_dirs()
+        else:
+            self._jobs = self._read(self.jobs_file, {})
+            self._done = self._read(self.done_file, {})
+            self._prune_done()
+            self._save_done()
+            self._prune_failed()
+            self._prune_dirs()
 
     # ------------------------------------------------------------------ io
     def _read(self, path: str, default: Any) -> Any:
@@ -101,16 +116,24 @@ class JobStore:
         self._write_payload(path, payload)
 
     def _save_jobs(self) -> None:
+        if self.db is not None:
+            return
         self._write(self.jobs_file, self._jobs)
 
     async def _save_jobs_async(self) -> None:
+        if self.db is not None:
+            return
         payload = json.dumps(self._jobs, ensure_ascii=False, indent=1)
         await asyncio.to_thread(self._write_payload, self.jobs_file, payload)
 
     def _save_done(self) -> None:
+        if self.db is not None:
+            return
         self._write(self.done_file, self._done)
 
     async def _save_done_async(self) -> None:
+        if self.db is not None:
+            return
         payload = json.dumps(self._done, ensure_ascii=False, indent=1)
         await asyncio.to_thread(self._write_payload, self.done_file, payload)
 
@@ -167,7 +190,10 @@ class JobStore:
         record = self._new_record(key, payload, job_id)
         os.makedirs(record["job_dir"], exist_ok=True)
         self._jobs[key] = record
-        self._save_jobs()
+        if self.db is not None:
+            self.db.upsert_job(record)
+        else:
+            self._save_jobs()
         return json.loads(json.dumps(record))
 
     async def acreate(self, key: str, payload: Dict[str, Any], job_id: str) -> Dict[str, Any]:
@@ -178,7 +204,10 @@ class JobStore:
         record = self._new_record(key, payload, job_id)
         await asyncio.to_thread(os.makedirs, record["job_dir"], exist_ok=True)
         self._jobs[key] = record
-        await self._save_jobs_async()
+        if self.db is not None:
+            await asyncio.to_thread(self.db.upsert_job, json.loads(json.dumps(record)))
+        else:
+            await self._save_jobs_async()
         return json.loads(json.dumps(record))
 
     def update(self, key: str, **fields: Any) -> Dict[str, Any]:
@@ -187,7 +216,10 @@ class JobStore:
             raise KeyError(key)
         record.update(fields)
         record["updated_at"] = utcnow()
-        self._save_jobs()
+        if self.db is not None:
+            self.db.upsert_job(record)
+        else:
+            self._save_jobs()
         return json.loads(json.dumps(record))
 
     async def aupdate(self, key: str, **fields: Any) -> Dict[str, Any]:
@@ -196,8 +228,12 @@ class JobStore:
             raise KeyError(key)
         record.update(fields)
         record["updated_at"] = utcnow()
-        await self._save_jobs_async()
-        return json.loads(json.dumps(record))
+        snapshot = json.loads(json.dumps(record))
+        if self.db is not None:
+            await asyncio.to_thread(self.db.upsert_job, snapshot)
+        else:
+            await self._save_jobs_async()
+        return snapshot
 
     def mark_running(self, key: str, stage: str | None = None) -> Dict[str, Any]:
         record = self._jobs.get(key)
@@ -225,20 +261,30 @@ class JobStore:
 
     def complete(self, key: str, status: str = "done", remember: bool = True) -> None:
         record = self._jobs.pop(key, None)
-        if record is not None:
-            self._save_jobs()
+        now = time.time()
         if remember:
-            self._done[key] = time.time()
-            self._save_done()
+            self._done[key] = now
+        if self.db is not None:
+            self.db.complete_job_atomic(key, remember=remember, finished_at=now)
+        else:
+            if record is not None:
+                self._save_jobs()
+            if remember:
+                self._save_done()
         self.remove_job_dir(key)
 
     async def acomplete(self, key: str, status: str = "done", remember: bool = True) -> None:
         record = self._jobs.pop(key, None)
-        if record is not None:
-            await self._save_jobs_async()
+        now = time.time()
         if remember:
-            self._done[key] = time.time()
-            await self._save_done_async()
+            self._done[key] = now
+        if self.db is not None:
+            await asyncio.to_thread(self.db.complete_job_atomic, key, remember, now)
+        else:
+            if record is not None:
+                await self._save_jobs_async()
+            if remember:
+                await self._save_done_async()
         await asyncio.to_thread(self.remove_job_dir, key)
 
     def append_vod_index(self, entry: Dict[str, Any]) -> None:
@@ -246,8 +292,11 @@ class JobStore:
         try:
             payload = dict(entry)
             payload.setdefault("finished_at", utcnow())
-            line = json.dumps(payload, ensure_ascii=False)
-            self._append_line(self.vod_index_file, line)
+            if self.db is not None:
+                self.db.append_vod_index(payload)
+            else:
+                line = json.dumps(payload, ensure_ascii=False)
+                self._append_line(self.vod_index_file, line)
         except Exception:
             pass
 
@@ -256,8 +305,11 @@ class JobStore:
         try:
             payload = dict(entry)
             payload.setdefault("finished_at", utcnow())
-            line = json.dumps(payload, ensure_ascii=False)
-            await asyncio.to_thread(self._append_line, self.vod_index_file, line)
+            if self.db is not None:
+                await asyncio.to_thread(self.db.append_vod_index, payload)
+            else:
+                line = json.dumps(payload, ensure_ascii=False)
+                await asyncio.to_thread(self._append_line, self.vod_index_file, line)
         except Exception:
             pass
 
@@ -280,6 +332,8 @@ class JobStore:
     def _prune_done(self) -> None:
         cutoff = time.time() - self.done_ttl
         self._done = {key: ts for key, ts in self._done.items() if float(ts) >= cutoff}
+        if self.db is not None:
+            self.db.prune_done(cutoff)
 
     @staticmethod
     def _record_timestamp(record: Dict[str, Any]) -> float:
@@ -305,7 +359,11 @@ class JobStore:
                 self._jobs.pop(key, None)
                 removed.append(key)
         if removed:
-            self._save_jobs()
+            if self.db is not None:
+                for key in removed:
+                    self.db.delete_job(key)
+            else:
+                self._save_jobs()
             for key in removed:
                 self.remove_job_dir(key)
 

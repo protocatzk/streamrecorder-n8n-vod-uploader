@@ -1,6 +1,11 @@
 services:
   topic_search:
-    build: .
+    build:
+      context: .
+      args:
+        APP_UID: "${APP_UID:-1000}"
+        APP_GID: "${APP_GID:-1000}"
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     container_name: topic_search
     restart: unless-stopped
     ports:
@@ -10,6 +15,8 @@ services:
       - TELEGRAM_CHANNEL_USERNAME=${TELEGRAM_CHANNEL_USERNAME:-RippersArchiv}
       - FORUM_CHAT_ID=${FORUM_CHAT_ID:--1004489497092}
       - TOPICS_CACHE_FILE=/data/topics/topics_cache.json
+      - STATE_DB_FILE=/data/state/state.db
+      - REFRESH_INTERVAL_SECONDS=${REFRESH_INTERVAL_SECONDS:-10}
       - VOD_INDEX_FILE=/data/state/vod_index.jsonl
       - JOBS_FILE=/data/state/jobs.json
       - MAX_VODS_PER_TOPIC=3

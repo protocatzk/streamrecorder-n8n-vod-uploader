@@ -34,6 +34,25 @@ from rss_archiver import (
 )
 from template_loader import LOGIN_HTML, DASHBOARD_HTML, TOPICS_HTML, STATIC_DIR
 from job_store import JobStore
+from state_db import StateDB
+from auth_utils import (
+    build_topic_link,
+    parse_n8n_webhooks,
+    read_netscape_cookie_header as _read_netscape_cookie_header,
+    verify_internal_token,
+)
+from media_utils import (
+    PLATFORM_ICONS,
+    download_file as _media_download_file,
+    escape_html,
+    format_duration_seconds,
+    format_recorded_at,
+    get_video_duration,
+    parse_duration_str,
+    run_ffmpeg_segment as _media_run_ffmpeg_segment,
+    sanitize_cookie,
+    split_video_to_parts as _media_split_video_to_parts,
+)
 
 # 1. Lade .env Datei falls vorhanden
 dotenv_file = find_dotenv(usecwd=True)
@@ -140,69 +159,29 @@ NOTUBE_CAPTCHA_PROVIDER = os.getenv('NOTUBE_CAPTCHA_PROVIDER', '').strip() or No
 NOTUBE_CAPTCHA_API_KEY = os.getenv('NOTUBE_CAPTCHA_API_KEY', '').strip() or None
 
 # --- n8n Workflows (Dashboard-Buttons) ---
-def parse_n8n_webhooks(raw: str) -> dict[str, str]:
-    """Liest 'name=url,name=url' in ein Dict name -> Webhook-URL."""
-    hooks = {}
-    for entry in (raw or '').replace('\n', ',').split(','):
-        entry = entry.strip()
-        if not entry or '=' not in entry:
-            continue
-        name, url = entry.split('=', 1)
-        name, url = name.strip(), url.strip()
-        if name and url:
-            hooks[name] = url
-    return hooks
-
 N8N_WEBHOOKS = parse_n8n_webhooks(os.getenv('N8N_WEBHOOKS', ''))
 N8N_WEBHOOK_TIMEOUT = max(1, int(os.getenv('N8N_WEBHOOK_TIMEOUT', '10')))
 N8N_TRIGGER_COOLDOWN = max(0, int(os.getenv('N8N_TRIGGER_COOLDOWN', '10')))
+UPLOAD_SYNC_DEFAULT = os.getenv('UPLOAD_SYNC_DEFAULT', 'false').lower() in ('true', '1', 'yes')
 
-# --- Persistenter Job-State ---
+# --- Persistenter Job-State (JSON oder SQLite bei Phase C) ---
 STATE_DIR = os.getenv('STATE_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'state')
+STATE_DB_FILE = os.getenv('STATE_DB_FILE', '').strip() or os.path.join(STATE_DIR, 'state.db')
+STATE_BACKEND = os.getenv('STATE_BACKEND', 'auto').strip().lower()
+_USE_SQLITE = STATE_BACKEND == 'sqlite' or (STATE_BACKEND == 'auto' and os.path.exists(STATE_DB_FILE))
+STATE_DB = StateDB(STATE_DB_FILE) if _USE_SQLITE else None
+if STATE_DB is not None:
+    topic_manager.set_db(STATE_DB)
+
 JOB_STORE = JobStore(
     STATE_DIR,
     done_ttl_days=int(os.getenv('JOB_DONE_TTL_DAYS', '14')),
     stale_days=int(os.getenv('JOB_STALE_DAYS', '3')),
     failed_ttl_days=int(os.getenv('JOB_FAILED_TTL_DAYS', '30')),
+    db=STATE_DB,
 )
 
-logger.info(f"Konfiguration geladen (API_ID: {API_ID}, Default Chat: {DEFAULT_CHAT_ID}, Forum Chat: {DEFAULT_FORUM_CHAT_ID}, Drop Author: {FORWARD_DROP_AUTHOR}, Split-Schwelle: 1.8 GB, Zielgröße: 1.4 GB, Parallele Upload-Worker: {PARALLEL_WORKERS}, FFmpeg-Threads: {FFMPEG_THREADS}, Erlaubte Dashboard-User: {ALLOWED_DASHBOARD_USERS}, Interne API-Auth: {'aktiv' if INTERNAL_API_TOKEN else 'deaktiviert (INTERNAL_API_TOKEN leer)'}, Inaktivitäts-Timeout: {DOWNLOAD_INACTIVITY_TIMEOUT}s)")
-
-PLATFORM_ICONS = {
-    'tiktok': '📱 TikTok',
-    'twitch': '🟣 Twitch',
-    'kick': '🟢 Kick',
-    'youtube': '🔴 YouTube',
-    'x': '✖️ X (Twitter)',
-    'twitter': '✖️ X (Twitter)',
-    'instagram': '📸 Instagram',
-    'facebook': '📘 Facebook',
-    'vimeo': '🎬 Vimeo',
-    'reddit': '👽 Reddit',
-    'streamable': '🎞 Streamable',
-    'odysee': '▶️ Odysee',
-    'rumble': '🟩 Rumble',
-    'bitchute': '📼 BitChute',
-    'dailymotion': '📺 Dailymotion',
-    'vk': '🇷🇺 VK',
-    'bilibili': '📺 Bilibili',
-}
-
-def escape_html(value) -> str:
-    return html.escape(str(value or ''), quote=False)
-
-def format_duration_seconds(seconds) -> str:
-    try:
-        total = int(float(seconds))
-    except (TypeError, ValueError):
-        return "N/A"
-    if total <= 0:
-        return "N/A"
-    hours, rest = divmod(total, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
+logger.info(f"Konfiguration geladen (API_ID: {API_ID}, Default Chat: {DEFAULT_CHAT_ID}, Forum Chat: {DEFAULT_FORUM_CHAT_ID}, Drop Author: {FORWARD_DROP_AUTHOR}, Split-Schwelle: 1.8 GB, Zielgröße: 1.4 GB, Parallele Upload-Worker: {PARALLEL_WORKERS}, FFmpeg-Threads: {FFMPEG_THREADS}, Erlaubte Dashboard-User: {ALLOWED_DASHBOARD_USERS}, Interne API-Auth: {'aktiv' if INTERNAL_API_TOKEN else 'deaktiviert (INTERNAL_API_TOKEN leer)'}, State-Backend: {'sqlite' if STATE_DB is not None else 'json'}, Async-Upload: {not UPLOAD_SYNC_DEFAULT}, Inaktivitäts-Timeout: {DOWNLOAD_INACTIVITY_TIMEOUT}s)")
 
 class JobCancelled(Exception):
     """Wird an kooperativen Abbruchpunkten geworfen, wenn ein Job abgebrochen wird."""
@@ -237,8 +216,12 @@ class BotState:
         self._state_io_lock = threading.Lock()
         self.sessions_file: str | None = None
         self.cancelled_file: str | None = None
+        self.db: StateDB | None = None
+        self.job_wakeup: asyncio.Event | None = None
+        self.worker_task: asyncio.Task | None = None
 
-    def configure_persistence(self, state_dir: str) -> None:
+    def configure_persistence(self, state_dir: str, db: StateDB | None = None) -> None:
+        self.db = db
         self.sessions_file = os.path.join(state_dir, "sessions.json")
         self.cancelled_file = os.path.join(state_dir, "cancelled_jobs.json")
         self.load_persistent_state()
@@ -323,7 +306,10 @@ class BotState:
         return removed
 
     def load_persistent_state(self) -> None:
-        sessions_raw = self._read_json_file(self.sessions_file)
+        if self.db is not None:
+            sessions_raw = self.db.load_sessions()
+        else:
+            sessions_raw = self._read_json_file(self.sessions_file)
         if sessions_raw:
             self.active_sessions = {
                 str(sid): info
@@ -332,7 +318,10 @@ class BotState:
             }
             if self._prune_sessions():
                 self.save_sessions()
-        cancelled_raw = self._read_json_file(self.cancelled_file)
+        if self.db is not None:
+            cancelled_raw = self.db.load_cancelled_jobs()
+        else:
+            cancelled_raw = self._read_json_file(self.cancelled_file)
         if cancelled_raw:
             loaded_cancelled: dict[str, float] = {}
             for key, ts in cancelled_raw.items():
@@ -345,9 +334,15 @@ class BotState:
                 self.save_cancelled_jobs()
 
     def save_sessions(self) -> None:
-        if not self.sessions_file:
+        if self.db is None and not self.sessions_file:
             return
         self._prune_sessions()
+        if self.db is not None:
+            try:
+                self.db.save_sessions(dict(self.active_sessions))
+            except Exception as exc:
+                logger.warning(f"Konnte Dashboard-Sessions nicht in SQLite speichern: {exc}")
+            return
         payload = json.dumps(self.active_sessions, ensure_ascii=False)
         try:
             self._write_json_atomic(self.sessions_file, payload, mode=0o600)
@@ -355,9 +350,16 @@ class BotState:
             logger.warning(f"Konnte Dashboard-Sessions nicht speichern: {exc}")
 
     async def asave_sessions(self) -> None:
-        if not self.sessions_file:
+        if self.db is None and not self.sessions_file:
             return
         self._prune_sessions()
+        if self.db is not None:
+            snapshot = json.loads(json.dumps(self.active_sessions, ensure_ascii=False))
+            try:
+                await asyncio.to_thread(self.db.save_sessions, snapshot)
+            except Exception as exc:
+                logger.warning(f"Konnte Dashboard-Sessions nicht in SQLite speichern: {exc}")
+            return
         payload = json.dumps(self.active_sessions, ensure_ascii=False)
         try:
             await asyncio.to_thread(self._write_json_atomic, self.sessions_file, payload, 0o600)
@@ -365,9 +367,15 @@ class BotState:
             logger.warning(f"Konnte Dashboard-Sessions nicht speichern: {exc}")
 
     def save_cancelled_jobs(self) -> None:
-        if not self.cancelled_file:
+        if self.db is None and not self.cancelled_file:
             return
         self._prune_cancelled_jobs()
+        if self.db is not None:
+            try:
+                self.db.save_cancelled_jobs(dict(self.cancelled_jobs))
+            except Exception as exc:
+                logger.warning(f"Konnte Abbruch-Marker nicht in SQLite speichern: {exc}")
+            return
         payload = json.dumps(self.cancelled_jobs, ensure_ascii=False)
         try:
             self._write_json_atomic(self.cancelled_file, payload)
@@ -375,9 +383,16 @@ class BotState:
             logger.warning(f"Konnte Abbruch-Marker nicht speichern: {exc}")
 
     async def asave_cancelled_jobs(self) -> None:
-        if not self.cancelled_file:
+        if self.db is None and not self.cancelled_file:
             return
         self._prune_cancelled_jobs()
+        if self.db is not None:
+            snapshot = dict(self.cancelled_jobs)
+            try:
+                await asyncio.to_thread(self.db.save_cancelled_jobs, snapshot)
+            except Exception as exc:
+                logger.warning(f"Konnte Abbruch-Marker nicht in SQLite speichern: {exc}")
+            return
         payload = json.dumps(self.cancelled_jobs, ensure_ascii=False)
         try:
             await asyncio.to_thread(self._write_json_atomic, self.cancelled_file, payload)
@@ -569,162 +584,16 @@ async def download_file(
     cancel_check=None,
     resume: bool = True,
 ):
-    chunk_size = max(64 * 1024, int(chunk_size))
-    existing = 0
-    if resume and os.path.exists(output_path):
-        try:
-            existing = os.path.getsize(output_path)
-        except OSError:
-            existing = 0
-    logger.info(
-        f"Starte Download von: {url[:80]}... nach {output_path} "
-        f"(Inaktivitäts-Timeout: {inactivity_timeout}s, Chunk: {chunk_size // 1024} KB"
-        f"{f', Resume ab {existing} Bytes' if existing else ''})"
+    return await _media_download_file(
+        url=url,
+        output_path=output_path,
+        progress_callback=progress_callback,
+        inactivity_timeout=inactivity_timeout,
+        chunk_size=chunk_size,
+        cancel_check=cancel_check,
+        resume=resume,
     )
-    timeout = ClientTimeout(total=None, sock_read=inactivity_timeout, sock_connect=30)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "*/*",
-        "Accept-Encoding": "identity",
-        "Connection": "keep-alive"
-    }
-    if existing > 0:
-        headers["Range"] = f"bytes={existing}-"
 
-    def _content_range_total(value: str) -> int:
-        try:
-            return int(str(value).rsplit("/", 1)[1])
-        except (ValueError, IndexError, TypeError):
-            return 0
-
-    try:
-        async with ClientSession(timeout=timeout, read_bufsize=chunk_size) as session:
-            async with session.get(url, headers=headers) as response:
-                if response.status == 416 and existing:
-                    total = _content_range_total(response.headers.get("Content-Range", ""))
-                    if total and existing >= total:
-                        logger.info(
-                            f"Download bereits vollständig ({existing} Bytes), kein erneuter Transfer nötig."
-                        )
-                        return
-                    # Ungültiger Range-Zustand: Teildatei verwerfen, damit der
-                    # nächste Versuch sauber bei 0 beginnt.
-                    try:
-                        os.remove(output_path)
-                    except OSError:
-                        pass
-                    raise ClientPayloadError(
-                        "Range-Request wurde abgelehnt (HTTP 416), Teildownload verworfen."
-                    )
-
-                if response.status == 206 and existing:
-                    content_range = response.headers.get("Content-Range", "")
-                    match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range)
-                    if match and int(match.group(1)) != existing:
-                        try:
-                            os.remove(output_path)
-                        except OSError:
-                            pass
-                        raise ClientPayloadError(
-                            "Range-Antwort passt nicht zum vorhandenen Teildownload, starte neu."
-                        )
-                    total_size = _content_range_total(content_range)
-                    if not total_size:
-                        total_size = existing + int(response.headers.get('Content-Length', 0) or 0)
-                    mode = "ab"
-                    downloaded = existing
-                elif response.status == 200:
-                    if existing:
-                        logger.info(
-                            "Server unterstützt kein Resume, Download startet von vorne."
-                        )
-                    total_size = int(response.headers.get('Content-Length', 0))
-                    mode = "wb"
-                    downloaded = 0
-                else:
-                    raise Exception(f"Download fehlgeschlagen mit HTTP {response.status}")
-
-                last_logged_mb = downloaded // (100 * 1024 * 1024)
-                with open(output_path, mode) as f:
-                    while True:
-                        if cancel_check:
-                            cancel_check()
-                        try:
-                            chunk = await asyncio.wait_for(response.content.read(chunk_size), timeout=float(inactivity_timeout))
-                        except (asyncio.TimeoutError, TimeoutError):
-                            raise asyncio.TimeoutError(f"Inaktivitäts-Timeout: Seit {inactivity_timeout} Sekunden wurden keine Daten empfangen.")
-
-                        if not chunk:
-                            break
-
-                        await asyncio.to_thread(f.write, chunk)
-                        downloaded += len(chunk)
-                        if progress_callback:
-                            progress_callback(downloaded, total_size)
-                        mb = downloaded // (100 * 1024 * 1024)
-                        if mb > last_logged_mb:
-                            last_logged_mb = mb
-                            pct = f" ({round(downloaded / total_size * 100)}%)" if total_size else ""
-                            logger.info(f"Download Fortschritt: {round(downloaded / (1024*1024))} MB{pct}")
-
-                if total_size and downloaded < total_size:
-                    raise ClientPayloadError(
-                        f"Unvollständige Übertragung: {downloaded} von {total_size} Bytes empfangen."
-                    )
-
-                logger.info(f"Download fertig: {downloaded} Bytes heruntergeladen ({round(downloaded/1024/1024, 1)} MB).")
-
-    except (ClientError, asyncio.TimeoutError, TimeoutError, OSError) as e:
-        logger.error(f"Download fehlgeschlagen ({type(e).__name__}: {e})")
-        raise
-
-
-def sanitize_cookie(raw_cookie: str | None) -> str | None:
-    if not raw_cookie:
-        return None
-    cookie_str = str(raw_cookie).strip()
-    if cookie_str.lower().startswith("cookie:"):
-        cookie_str = cookie_str[7:].strip()
-    # Ersetze CRLF und Zeilenumbrüche durch Semikolon-Trennung für gültiges Cookie-Header-Format
-    cookie_str = re.sub(r'[\r\n]+', '; ', cookie_str)
-    # Entferne verbleibende ASCII-Steuerzeichen (< 32 und 127)
-    cookie_str = re.sub(r'[\x00-\x1f\x7f]', '', cookie_str).strip()
-    # Mehrfache Semikolons/Leerzeichen bereinigen
-    cookie_str = re.sub(r';\s*;+', ';', cookie_str).strip('; ')
-    return cookie_str if cookie_str else None
-
-def format_recorded_at(date_str: str | None) -> str | None:
-    if not date_str or str(date_str).strip() in ("", "N/A", "None"):
-        return None
-    try:
-        cleaned = str(date_str).replace('Z', '').split('+')[0].strip()
-        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
-            try:
-                dt = datetime.strptime(cleaned, fmt)
-                return dt.strftime("%d.%m.%Y, %H:%M Uhr")
-            except ValueError:
-                pass
-        return str(date_str)
-    except Exception:
-        return str(date_str)
-
-def parse_duration_str(d_str: str) -> float | None:
-    if not d_str or d_str == "N/A":
-        return None
-    try:
-        parts = [float(p) for p in d_str.strip().split(':')]
-        if len(parts) == 3:
-            return parts[0] * 3600 + parts[1] * 60 + parts[2]
-        elif len(parts) == 2:
-            return parts[0] * 60 + parts[1]
-    except Exception:
-        pass
-    return None
-
-async def get_video_duration(file_path: str) -> float | None:
-    meta = await get_video_metadata(file_path)
-    dur = meta.get("duration", 0.0)
-    return dur if dur > 0 else None
 
 async def run_ffmpeg_segment(
     file_path: str,
@@ -733,50 +602,15 @@ async def run_ffmpeg_segment(
     job_id: str,
     cancel_check=None,
 ) -> list[str]:
-    cmd = [
-        "ffmpeg",
-        "-threads", str(FFMPEG_THREADS),
-        "-y",
-        "-i", file_path,
-        "-c", "copy",
-        "-map", "0",
-        "-f", "segment",
-        "-segment_time", f"{segment_time:.2f}",
-        "-reset_timestamps", "1",
-        output_pattern
-    ]
-    logger.info(f"[{job_id}] Starte ffmpeg-Segmentierung mit segment_time={segment_time:.1f}s...")
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE
+    return await _media_run_ffmpeg_segment(
+        file_path=file_path,
+        output_pattern=output_pattern,
+        segment_time=segment_time,
+        job_id=job_id,
+        ffmpeg_threads=FFMPEG_THREADS,
+        cancel_check=cancel_check,
     )
-    stdout_task = asyncio.create_task(proc.stdout.read())
-    stderr_task = asyncio.create_task(proc.stderr.read())
-    try:
-        while proc.returncode is None:
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=1.0)
-            except asyncio.TimeoutError:
-                if cancel_check:
-                    cancel_check()
-    except BaseException:
-        if proc.returncode is None:
-            proc.kill()
-        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
-        await proc.wait()
-        raise
 
-    stdout = await stdout_task
-    stderr = await stderr_task
-    if proc.returncode != 0:
-        err_msg = stderr.decode('utf-8', errors='ignore')
-        logger.error(f"[{job_id}] ffmpeg-Fehler: {err_msg}")
-        raise Exception(f"Video-Aufteilung fehlgeschlagen: {err_msg[:200]}")
-    
-    glob_pattern = output_pattern.replace("%03d", "*")
-    parts = sorted(glob.glob(glob_pattern))
-    return parts
 
 async def split_video_to_parts(
     input_file: str,
@@ -787,109 +621,18 @@ async def split_video_to_parts(
     split_threshold_bytes: int | None = None,
     target_part_size_bytes: int | None = None,
 ) -> list[str]:
-    """
-    Teilt ein Video deterministisch und robust so auf, dass JEDER resultierende Teil
-    garantiert unter split_threshold_bytes liegt.
-    Verwendet eine iterative Queue mit isolierten Unterordnern pro Split-Schritt,
-    um Namenskollisionen, unvollständige Splits und Endlosschleifen auszuschließen.
-    """
     default_threshold, default_target = get_split_limits()
-    threshold_bytes = split_threshold_bytes if split_threshold_bytes is not None else default_threshold
-    target_bytes = target_part_size_bytes if target_part_size_bytes is not None else default_target
+    return await _media_split_video_to_parts(
+        input_file=input_file,
+        job_dir=job_dir,
+        job_id=job_id,
+        threshold_bytes=split_threshold_bytes if split_threshold_bytes is not None else default_threshold,
+        target_bytes=target_part_size_bytes if target_part_size_bytes is not None else default_target,
+        initial_duration=initial_duration,
+        ffmpeg_threads=FFMPEG_THREADS,
+        cancel_check=cancel_check,
+    )
 
-    total_size = os.path.getsize(input_file)
-    if total_size <= threshold_bytes:
-        return [input_file]
-
-    queue = [input_file]
-    verified_parts: list[str] = []
-    split_step = 0
-    max_total_steps = 40
-
-    while queue and split_step < max_total_steps:
-        if cancel_check:
-            cancel_check()
-        current_file = queue.pop(0)
-
-        if not os.path.exists(current_file):
-            logger.warning(f"[{job_id}] Teil nicht gefunden: {current_file}, überspringe...")
-            continue
-
-        current_size = os.path.getsize(current_file)
-        if current_size <= threshold_bytes:
-            verified_parts.append(current_file)
-            continue
-
-        split_step += 1
-        current_mb = round(current_size / (1024 * 1024), 1)
-        threshold_gb = round(threshold_bytes / (1024 * 1024 * 1024), 2)
-        logger.info(f"[{job_id}] Datei/Teil {os.path.basename(current_file)} ({current_mb} MB) überschreitet {threshold_gb} GiB Limit (Schritt {split_step})...")
-
-        part_dur = await get_video_duration(current_file)
-        if not part_dur or part_dur <= 0:
-            if current_file == input_file and initial_duration and initial_duration > 0:
-                part_dur = initial_duration
-            else:
-                estimated_sec = (current_size * 8) / (3 * 1024 * 1024)
-                part_dur = max(60.0, estimated_sec)
-                logger.info(f"[{job_id}] Dauer nicht direkt lesbar, geschätzt: ~{part_dur:.1f}s")
-
-        sub_count = max(2, math.ceil(current_size / target_bytes))
-        segment_time = part_dur / sub_count
-
-        step_dir = os.path.join(job_dir, f"split_step_{split_step}")
-        os.makedirs(step_dir, exist_ok=True)
-        output_pattern = os.path.join(step_dir, "part_%03d.mp4")
-
-        # Versuche ffmpeg-Segmentierung. Falls nur 1 Teil erzeugt wird (weil segment_time >= tatsächliche Dauer),
-        # halbiere segment_time adaptiv (bis zu 4 Versuche)
-        new_parts = []
-        attempt = 0
-        current_seg_time = segment_time
-
-        while attempt < 4:
-            attempt += 1
-            new_parts = await run_ffmpeg_segment(current_file, output_pattern, current_seg_time, job_id, cancel_check=cancel_check)
-
-            if len(new_parts) > 1:
-                break
-
-            logger.warning(
-                f"[{job_id}] ffmpeg erzeugte nur {len(new_parts)} Teil(e) mit segment_time={current_seg_time:.1f}s. "
-                f"Halbiere segment_time für Versuch {attempt + 1}..."
-            )
-
-            for p in new_parts:
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
-
-            current_seg_time = max(30.0, current_seg_time / 2)
-
-        if len(new_parts) <= 1:
-            logger.error(f"[{job_id}] Konnte Teil {current_file} trotz mehrerer Versuche nicht aufteilen!")
-            if new_parts:
-                verified_parts.extend(new_parts)
-            else:
-                verified_parts.append(current_file)
-            continue
-
-        # Lösche die übergeordnete Zwischendatei (wenn es nicht die originale input_file ist)
-        if current_file != input_file:
-            try:
-                os.remove(current_file)
-            except Exception as e:
-                logger.warning(f"[{job_id}] Konnte temporäre Zwischendatei {current_file} nicht löschen: {e}")
-
-        # Neue Teile vorne in die Queue einfügen, um die chronologische Reihenfolge zu bewahren
-        queue = new_parts + queue
-
-    if split_step >= max_total_steps and queue:
-        logger.warning(f"[{job_id}] Maximale Split-Schritte ({max_total_steps}) erreicht! Verbleibende Queue wird übernommen.")
-        verified_parts.extend(queue)
-
-    return verified_parts
 
 async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int]:
     """Verarbeitet einen Download-/Upload-Job.
@@ -1659,17 +1402,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
 
 def is_internal_authorized(request) -> bool:
     """Prüft Bearer- oder X-API-Token, sofern INTERNAL_API_TOKEN gesetzt ist."""
-    if not INTERNAL_API_TOKEN:
-        return True
-    auth_header = request.headers.get("Authorization", "")
-    token = ""
-    if auth_header.lower().startswith("bearer "):
-        token = auth_header[7:].strip()
-    if not token:
-        token = request.headers.get("X-API-Token", "").strip()
-    if not token:
-        return False
-    return hmac.compare_digest(token, INTERNAL_API_TOKEN)
+    return verify_internal_token(request.headers, INTERNAL_API_TOKEN)
 
 
 def check_rss_auth(request):
@@ -1683,6 +1416,27 @@ def check_rss_auth(request):
     return None
 
 
+def notify_job_worker() -> None:
+    if state.job_wakeup is not None:
+        state.job_wakeup.set()
+
+
+def _public_job_status(record: dict) -> dict:
+    return {
+        "key": record.get("key"),
+        "job_id": record.get("job_id"),
+        "status": record.get("status"),
+        "stage": record.get("stage"),
+        "attempts": record.get("attempts", 0),
+        "error": record.get("error"),
+        "uploaded_message_ids": list(record.get("uploaded_message_ids") or []),
+        "forum_message_ids": list(record.get("forum_message_ids") or []),
+        "topic_id": record.get("topic_id"),
+        "created_at": record.get("created_at"),
+        "updated_at": record.get("updated_at"),
+    }
+
+
 async def handle_upload(request):
     if not is_internal_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
@@ -1690,6 +1444,8 @@ async def handle_upload(request):
         data = await request.json()
     except Exception:
         return web.json_response({"error": "Invalid JSON"}, status=400)
+    if not isinstance(data, dict) or not data.get("download_url"):
+        return web.json_response({"error": "Missing download_url"}, status=400)
 
     key = JOB_STORE.key_for(data)
     if key in state.job_running:
@@ -1699,8 +1455,73 @@ async def handle_upload(request):
         logger.info(f"[{key}] Doppelter Upload-Request ignoriert (Job bereits abgeschlossen).")
         return web.json_response({"status": "duplicate", "reason": "already_done", "key": key}, status=202)
 
-    payload, status = await process_job(data)
-    return web.json_response(payload, status=status)
+    sync_mode = (
+        UPLOAD_SYNC_DEFAULT
+        or str(request.query.get("sync", "")).strip().lower() in ("1", "true", "yes")
+        or bool(data.get("sync"))
+    )
+    if sync_mode:
+        payload, status = await process_job(data, job_key=key)
+        return web.json_response(payload, status=status)
+
+    existing = JOB_STORE.get(key)
+    if existing is None:
+        job_id = str(data.get("recording_id") or "") or str(uuid.uuid4())[:8]
+        record = await JOB_STORE.acreate(key, data, job_id)
+    elif existing.get("status") == "queued":
+        return web.json_response(
+            {
+                "status": "duplicate",
+                "reason": "queued",
+                "key": key,
+                "job_id": existing.get("job_id"),
+                "status_url": f"/jobs/status?key={key}",
+            },
+            status=202,
+        )
+    else:
+        # Vorher fehlgeschlagener Job -> expliziter Retry durch erneutes Einreihen.
+        merged_payload = {**(existing.get("payload") or {}), **data}
+        record = await JOB_STORE.aupdate(
+            key,
+            payload=merged_payload,
+            status="queued",
+            stage="queued",
+            error=None,
+        )
+
+    state.job_cancel_requested.pop(key, None)
+    if state.cancelled_jobs.pop(key, None) is not None:
+        await state.asave_cancelled_jobs()
+
+    notify_job_worker()
+    return web.json_response(
+        {
+            "status": "accepted",
+            "job_id": record.get("job_id"),
+            "key": key,
+            "status_url": f"/jobs/status?key={key}",
+        },
+        status=202,
+    )
+
+
+async def handle_job_status(request):
+    auth_err = check_rss_auth(request)
+    if auth_err is not None:
+        return auth_err
+    key = resolve_job_key(
+        (request.query.get("key") or "").strip() or None,
+        (request.query.get("job_id") or "").strip() or None,
+    )
+    if not key:
+        return web.json_response({"error": "Job nicht gefunden"}, status=404)
+    record = JOB_STORE.get(key)
+    if record is not None:
+        return web.json_response(_public_job_status(record))
+    if JOB_STORE.is_done(key):
+        return web.json_response({"key": key, "status": "done"})
+    return web.json_response({"error": "Job nicht gefunden", "key": key}, status=404)
 
 
 async def archive_rss_item(item: RssItem) -> dict:
@@ -1774,6 +1595,7 @@ rss_archiver = RssArchiver(
     retry_max_age_days=RSS_RETRY_MAX_AGE_DAYS,
     max_retries_per_poll=RSS_MAX_RETRIES_PER_POLL,
     on_cookie_alert=send_cookie_alert,
+    db=STATE_DB,
 )
 
 
@@ -1796,19 +1618,6 @@ STREAMRECORDER_COOKIE_FILES = {
     "karpfenchieff": "streamrecorder karpfenchieff.txt",
     "karbfenchieff": "streamrecorder.io_ karbfenchieff.txt",
 }
-
-
-def _read_netscape_cookie_header(file_path: str) -> str:
-    pairs = []
-    with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-        for raw_line in fh:
-            line = raw_line.rstrip("\r\n")
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 7 and parts[5].strip():
-                pairs.append(f"{parts[5].strip()}={parts[6]}")
-    return "; ".join(pairs)
 
 
 async def handle_streamrecorder_cookie(request):
@@ -2138,11 +1947,7 @@ def build_topics_payload(chat_id: str) -> dict:
     topics = []
     for topic_id, aliases in groups.items():
         aliases = sorted(aliases, key=lambda a: a.lower())
-        if TELEGRAM_CHANNEL_USERNAME:
-            topic_link = f"https://t.me/{TELEGRAM_CHANNEL_USERNAME}/{topic_id}"
-        else:
-            chat_num = chat_id[4:] if chat_id.startswith("-100") else chat_id.lstrip("-")
-            topic_link = f"https://t.me/c/{chat_num}/{topic_id}"
+        topic_link = build_topic_link(TELEGRAM_CHANNEL_USERNAME, chat_id, topic_id)
         topics.append({
             "topic_id": topic_id,
             "name": choose_topic_display_name(aliases),
@@ -2478,8 +2283,44 @@ async def resume_pending_jobs():
             logger.error(f"[{key}] Wiederaufnahme fehlgeschlagen: {exc}", exc_info=True)
 
 
+async def job_worker_loop():
+    """Hintergrund-Worker: verarbeitet persistente Queue-Jobs entkoppelt von HTTP-Requests."""
+    if state.job_wakeup is None:
+        state.job_wakeup = asyncio.Event()
+    logger.info("Persistenter Job-Worker gestartet.")
+    try:
+        while not state.shutting_down:
+            records = JOB_STORE.pending()
+            processed_any = False
+            for record in records:
+                if state.shutting_down:
+                    break
+                key = record.get("key")
+                if not key or key in state.job_running:
+                    continue
+                if key in state.cancelled_jobs:
+                    logger.info(f"[{key}] Ueberspringe abgebrochenen Job in der Queue.")
+                    continue
+                processed_any = True
+                payload = record.get("payload") or {}
+                try:
+                    await asyncio.create_task(process_job(payload, job_key=key))
+                except Exception as exc:
+                    logger.error(f"[{key}] Job-Worker-Lauf fehlgeschlagen: {exc}", exc_info=True)
+            if processed_any:
+                continue
+            state.job_wakeup.clear()
+            try:
+                await asyncio.wait_for(state.job_wakeup.wait(), timeout=15.0)
+            except asyncio.TimeoutError:
+                pass
+    except asyncio.CancelledError:
+        logger.info("Persistenter Job-Worker gestoppt.")
+
+
 async def on_startup(app):
-    state.configure_persistence(STATE_DIR)
+    state.configure_persistence(STATE_DIR, db=STATE_DB)
+    state.job_wakeup = asyncio.Event()
     session_dir = os.path.dirname(BOT_SESSION_FILE)
     if session_dir:
         os.makedirs(session_dir, exist_ok=True)
@@ -2556,8 +2397,8 @@ async def on_startup(app):
     else:
         logger.info("RSS-Archiv ist deaktiviert (RSS_ENABLED=false).")
 
-    # Gespeicherte Jobs aus einem vorherigen Lauf wieder aufnehmen
-    asyncio.create_task(resume_pending_jobs())
+    # Hintergrund-Worker fuer persistente Queue + Wiederaufnahme nach Neustart
+    state.worker_task = asyncio.create_task(job_worker_loop())
 
     # Registriere Telegram Bot Chat Event-Handler für Option B Dashboard Auth
     @state.telegram_client.on(events.NewMessage(pattern=r'^/start(?:\s+login_([a-zA-Z0-9_-]+))?'))
@@ -2641,6 +2482,12 @@ async def on_startup(app):
 
 async def on_cleanup(app):
     state.shutting_down = True
+    if state.worker_task and not state.worker_task.done():
+        state.worker_task.cancel()
+        try:
+            await state.worker_task
+        except asyncio.CancelledError:
+            pass
     rss_archiver.stop()
     if state.user_client:
         await state.user_client.disconnect()
@@ -2648,10 +2495,15 @@ async def on_cleanup(app):
     if state.telegram_client:
         await state.telegram_client.disconnect()
         logger.info("Telegram Bot Client getrennt.")
+    if STATE_DB is not None:
+        STATE_DB.close()
+        logger.info("SQLite StateDB geschlossen.")
 
 def create_app():
     app = web.Application()
     app.router.add_post('/upload', handle_upload)
+    app.router.add_get('/jobs/status', handle_job_status)
+    app.router.add_get('/voduploader/api/jobs/status', handle_job_status)
     app.router.add_get('/health', handle_health)
     app.router.add_post('/alerts/cookie', handle_cookie_alert)
     app.router.add_get('/cookies/streamrecorder', handle_streamrecorder_cookie)

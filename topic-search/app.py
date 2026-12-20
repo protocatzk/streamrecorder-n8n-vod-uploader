@@ -1,7 +1,9 @@
+import asyncio
 import json
 import logging
 import os
 import re
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,9 @@ FORUM_CHAT_ID = os.getenv("FORUM_CHAT_ID", "-1004489497092").strip()
 TOPICS_CACHE_FILE = os.getenv("TOPICS_CACHE_FILE", "/data/topics_cache.json")
 VOD_INDEX_FILE = os.getenv("VOD_INDEX_FILE", "/data/state/vod_index.jsonl")
 JOBS_FILE = os.getenv("JOBS_FILE", "/data/state/jobs.json")
+STATE_DB_FILE = os.getenv("STATE_DB_FILE", "/data/state/state.db")
+REFRESH_INTERVAL_SECONDS = max(2, int(os.getenv("REFRESH_INTERVAL_SECONDS", "10")))
+SCHEMA_VERSION = 1
 MAX_VODS_PER_TOPIC = max(1, int(os.getenv("MAX_VODS_PER_TOPIC", "3")))
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -74,9 +79,11 @@ class SearchIndex:
         self._topics_mtime: float | None = None
         self._index_mtime: float | None = None
         self._jobs_mtime: float | None = None
+        self._db_sig: tuple[float, float] | None = None
         self._topics: dict[int, dict[str, Any]] = {}
         self._vods_by_topic: dict[int, list[dict[str, Any]]] = {}
         self._total_indexed_vods: int = 0
+        self._source: str = "files"
 
     def _file_mtime(self, path: str) -> float | None:
         try:
@@ -84,7 +91,22 @@ class SearchIndex:
         except OSError:
             return None
 
+    def _db_signature(self, path: str) -> tuple[float, float] | None:
+        try:
+            st = os.stat(path)
+            return (st.st_mtime, float(st.st_size))
+        except OSError:
+            return None
+
     def refresh_if_needed(self) -> None:
+        db_sig = self._db_signature(STATE_DB_FILE)
+        if db_sig is not None:
+            if db_sig != self._db_sig:
+                if self._load_from_sqlite(STATE_DB_FILE):
+                    self._db_sig = db_sig
+                    self._source = "sqlite"
+                    return
+        self._source = "files"
         t_mtime = self._file_mtime(TOPICS_CACHE_FILE)
         if t_mtime != self._topics_mtime:
             self._load_topics()
@@ -96,6 +118,129 @@ class SearchIndex:
             self._load_vods()
             self._index_mtime = i_mtime
             self._jobs_mtime = j_mtime
+
+    def _build_topics_map(self, chat_map: dict[str, Any]) -> dict[int, dict[str, Any]]:
+        grouped: dict[int, list[str]] = {}
+        for alias, tid in chat_map.items():
+            if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0:
+                grouped.setdefault(tid, []).append(str(alias).strip())
+
+        topics: dict[int, dict[str, Any]] = {}
+        for tid, aliases in grouped.items():
+            unique_aliases = list(dict.fromkeys(a for a in aliases if a))
+            if not unique_aliases:
+                continue
+            display_name = _pick_display_name(unique_aliases)
+            topics[tid] = {
+                "topic_id": tid,
+                "display_name": display_name,
+                "aliases": _clean_display_aliases(display_name, unique_aliases),
+                "norm_aliases": [(a.lower(), normalize_key(a)) for a in unique_aliases],
+                "topic_url": build_topic_url(tid),
+            }
+        return topics
+
+    def _load_from_sqlite(self, db_path: str) -> bool:
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+
+            # 1. Topics
+            topic_rows = conn.execute(
+                "SELECT chat_id, alias, topic_id FROM topics"
+            ).fetchall()
+            by_chat: dict[str, dict[str, int]] = {}
+            for row in topic_rows:
+                by_chat.setdefault(str(row["chat_id"]), {})[str(row["alias"])] = int(row["topic_id"])
+            chat_map = by_chat.get(FORUM_CHAT_ID)
+            if not chat_map and by_chat:
+                chat_map = next(iter(by_chat.values()))
+            topics = self._build_topics_map(chat_map or {})
+
+            # 2. VODs (vod_index + laufende/noch nicht abgeschlossene jobs)
+            by_topic: dict[int, dict[int, dict[str, Any]]] = {}
+
+            def add_entry(topic_id: int, message_id: int, item: dict[str, Any]) -> None:
+                if topic_id <= 0 or message_id <= 0:
+                    return
+                by_topic.setdefault(topic_id, {})[message_id] = item
+
+            for row in conn.execute("SELECT * FROM vod_index").fetchall():
+                tid = int(row["topic_id"])
+                mid = int(row["message_id"])
+                try:
+                    mids = json.loads(row["message_ids_json"] or "[]")
+                except json.JSONDecodeError:
+                    mids = []
+                add_entry(
+                    tid,
+                    mid,
+                    {
+                        "message_id": mid,
+                        "url": build_vod_url(tid, mid),
+                        "title": row["title"] or "VOD",
+                        "streamer": row["streamer"] or "",
+                        "platform": row["platform"] or "",
+                        "duration": row["duration"] or "",
+                        "size_mb": row["size_mb"],
+                        "recorded_at": row["recorded_at"] or "",
+                        "finished_at": row["finished_at"] or "",
+                        "parts": len(mids) or 1,
+                    },
+                )
+
+            for row in conn.execute(
+                "SELECT payload_json, forum_message_ids_json, topic_id, created_at, updated_at FROM jobs WHERE topic_id IS NOT NULL"
+            ).fetchall():
+                tid = row["topic_id"]
+                try:
+                    mids = json.loads(row["forum_message_ids_json"] or "[]")
+                    payload = json.loads(row["payload_json"] or "{}")
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(tid, int) and mids and isinstance(mids[0], int):
+                    mid = mids[0]
+                    add_entry(
+                        tid,
+                        mid,
+                        {
+                            "message_id": mid,
+                            "url": build_vod_url(tid, mid),
+                            "title": payload.get("title") or "VOD",
+                            "streamer": payload.get("streamer") or "",
+                            "platform": payload.get("platform") or "",
+                            "duration": payload.get("duration") or "",
+                            "size_mb": payload.get("filesize_mb"),
+                            "recorded_at": payload.get("recorded_at") or "",
+                            "finished_at": row["updated_at"] or row["created_at"] or "",
+                            "parts": len(mids),
+                        },
+                    )
+
+            sorted_by_topic: dict[int, list[dict[str, Any]]] = {}
+            total = 0
+            for tid, items_map in by_topic.items():
+                items = sorted(
+                    items_map.values(),
+                    key=lambda x: (x.get("finished_at") or "", x.get("recorded_at") or "", x.get("message_id") or 0),
+                    reverse=True,
+                )
+                sorted_by_topic[tid] = items
+                total += len(items)
+
+            # Atomarer Swap der fertigen Snapshots im Speicher.
+            self._topics = topics
+            self._vods_by_topic = sorted_by_topic
+            self._total_indexed_vods = total
+            logger.info("SQLite-Index aktualisiert: %d Topics, %d VODs.", len(topics), total)
+            return True
+        except Exception as exc:
+            logger.warning("Konnte SQLite-Index %s nicht lesen (Fallback auf Dateien): %s", db_path, exc)
+            return False
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _load_topics(self) -> None:
         if not os.path.exists(TOPICS_CACHE_FILE):
@@ -115,26 +260,8 @@ class SearchIndex:
             if isinstance(first_val, dict):
                 chat_map = first_val
 
-        grouped: dict[int, list[str]] = {}
-        if isinstance(chat_map, dict):
-            for alias, tid in chat_map.items():
-                if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0:
-                    grouped.setdefault(tid, []).append(str(alias).strip())
-
-        topics: dict[int, dict[str, Any]] = {}
-        for tid, aliases in grouped.items():
-            unique_aliases = list(dict.fromkeys(a for a in aliases if a))
-            if not unique_aliases:
-                continue
-            display_name = _pick_display_name(unique_aliases)
-            topics[tid] = {
-                "topic_id": tid,
-                "display_name": display_name,
-                "aliases": _clean_display_aliases(display_name, unique_aliases),
-                "norm_aliases": [(a.lower(), normalize_key(a)) for a in unique_aliases],
-                "topic_url": build_topic_url(tid),
-            }
-        self._topics = topics
+        topics_dict = self._build_topics_map(chat_map if isinstance(chat_map, dict) else {})
+        self._topics = topics_dict
         logger.info("Topic-Index aktualisiert: %d Topics geladen.", len(self._topics))
 
     def _load_vods(self) -> None:
@@ -229,8 +356,9 @@ class SearchIndex:
         self._vods_by_topic = sorted_by_topic
         self._total_indexed_vods = total
 
-    def search(self, query: str, limit: int = 30) -> dict[str, Any]:
-        self.refresh_if_needed()
+    def search(self, query: str, limit: int = 30, auto_refresh: bool = False) -> dict[str, Any]:
+        if auto_refresh:
+            self.refresh_if_needed()
         q_raw = (query or "").strip().lower()
         q_norm = normalize_key(q_raw)
 
@@ -283,6 +411,8 @@ class SearchIndex:
             )
 
         return {
+            "schema_version": SCHEMA_VERSION,
+            "source": self._source,
             "query": query.strip(),
             "channel": f"@{CHANNEL_USERNAME}" if CHANNEL_USERNAME else FORUM_CHAT_ID,
             "total_topics": len(self._topics),
@@ -295,6 +425,30 @@ class SearchIndex:
 INDEX = SearchIndex()
 
 
+async def _refresh_loop(app: web.Application) -> None:
+    try:
+        while True:
+            await asyncio.sleep(REFRESH_INTERVAL_SECONDS)
+            await asyncio.to_thread(INDEX.refresh_if_needed)
+    except asyncio.CancelledError:
+        pass
+
+
+async def _on_startup(app: web.Application) -> None:
+    await asyncio.to_thread(INDEX.refresh_if_needed)
+    app["refresh_task"] = asyncio.create_task(_refresh_loop(app))
+
+
+async def _on_cleanup(app: web.Application) -> None:
+    task = app.get("refresh_task")
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 async def handle_index(request: web.Request) -> web.Response:
     return web.FileResponse(STATIC_DIR / "index.html")
 
@@ -305,15 +459,16 @@ async def handle_search(request: web.Request) -> web.Response:
         limit = max(1, min(100, int(request.query.get("limit", "30"))))
     except ValueError:
         limit = 30
-    data = INDEX.search(q, limit=limit)
+    data = INDEX.search(q, limit=limit, auto_refresh=False)
     return web.json_response(data)
 
 
 async def handle_health(request: web.Request) -> web.Response:
-    INDEX.refresh_if_needed()
     return web.json_response(
         {
             "status": "ok",
+            "schema_version": SCHEMA_VERSION,
+            "source": INDEX._source,
             "topics": len(INDEX._topics),
             "indexed_vods": INDEX._total_indexed_vods,
         }
@@ -328,6 +483,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/search", handle_search)
     app.router.add_get("/search/api/search", handle_search)
     app.router.add_get("/health", handle_health)
+    app.on_startup.append(_on_startup)
+    app.on_cleanup.append(_on_cleanup)
     return app
 
 

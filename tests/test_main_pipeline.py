@@ -226,6 +226,52 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         process_mock.assert_not_called()
 
+    async def test_handle_upload_async_202_and_status_endpoint(self) -> None:
+        payload = {
+            "source": "streamrecorder",
+            "recording_id": "async-job-1",
+            "download_url": "https://example.invalid/async.mp4",
+        }
+        key = self.main.JOB_STORE.key_for(payload)
+        self.main.state.job_wakeup = __import__("asyncio").Event()
+
+        with mock.patch.object(self.main, "INTERNAL_API_TOKEN", "tok"):
+            resp = await self.main.handle_upload(
+                FakeRequest(payload=payload, path="/upload", headers={"X-API-Token": "tok"})
+            )
+            self.assertEqual(resp.status, 202)
+            self.assertEqual(resp.body["status"], "accepted")
+            self.assertEqual(resp.body["key"], key)
+            self.assertTrue(self.main.state.job_wakeup.is_set())
+
+            # Erneuter Request waehrend Job noch queued ist -> duplicate/queued
+            dup = await self.main.handle_upload(
+                FakeRequest(payload=payload, path="/upload", headers={"X-API-Token": "tok"})
+            )
+            self.assertEqual(dup.status, 202)
+            self.assertEqual(dup.body["status"], "duplicate")
+            self.assertEqual(dup.body["reason"], "queued")
+
+            # Status-Endpunkt liefert queued + Auth-Schutz
+            unauth = await self.main.handle_job_status(
+                FakeRequest(path="/jobs/status", query={"key": key})
+            )
+            self.assertEqual(unauth.status, 401)
+            status_resp = await self.main.handle_job_status(
+                FakeRequest(path="/jobs/status", query={"key": key}, headers={"X-API-Token": "tok"})
+            )
+            self.assertEqual(status_resp.status, 200)
+            self.assertEqual(status_resp.body["status"], "queued")
+            self.assertEqual(status_resp.body["job_id"], "async-job-1")
+
+            # Nach Abschluss meldet Status-Endpunkt done
+            await self.main.JOB_STORE.acomplete(key, remember=True)
+            done_resp = await self.main.handle_job_status(
+                FakeRequest(path="/jobs/status", query={"key": key}, headers={"X-API-Token": "tok"})
+            )
+            self.assertEqual(done_resp.status, 200)
+            self.assertEqual(done_resp.body["status"], "done")
+
 
 if __name__ == "__main__":
     unittest.main()

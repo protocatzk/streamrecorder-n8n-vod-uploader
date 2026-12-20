@@ -1,6 +1,11 @@
 services:
   vod_uploader:
-    build: .
+    build:
+      context: .
+      args:
+        APP_UID: "${APP_UID:-1000}"
+        APP_GID: "${APP_GID:-1000}"
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     container_name: vod_uploader
     restart: unless-stopped
     stop_grace_period: 30s
@@ -65,6 +70,9 @@ services:
       - N8N_WEBHOOK_TIMEOUT
       - N8N_TRIGGER_COOLDOWN
       - STATE_DIR
+      - STATE_DB_FILE
+      - STATE_BACKEND
+      - UPLOAD_SYNC_DEFAULT
       - JOB_DONE_TTL_DAYS
       - JOB_STALE_DAYS
       - JOB_FAILED_TTL_DAYS

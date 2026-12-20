@@ -1,0 +1,635 @@
+"""Gemeinsamer SQLite-State-Store (WAL-Modus) fuer vod_uploader (Phase C).
+
+Buendelt Job-Queue, abgeschlossene Jobs, VOD-Suchindex, RSS-State,
+Dashboard-Sessions, Abbruch-Marker und Topic-Cache transaktional in einer
+einzigen SQLite-Datenbank. `topic-search` liest dieselbe Datei read-only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+SCHEMA_VERSION = 1
+
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class StateDB:
+    """Thread-sicherer SQLite-Store mit WAL-Modus und atomaren Transaktionen."""
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = os.path.abspath(db_path)
+        parent = os.path.dirname(self.db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            # DELETE-Journal-Modus (statt WAL), damit topic-search dieselbe Datei
+            # auf einem :ro Docker-Bind-Mount ohne -shm/-wal-Schreibfehler lesen kann.
+            self._conn.execute("PRAGMA journal_mode=DELETE;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA busy_timeout=5000;")
+            self._init_schema()
+
+    def _init_schema(self) -> None:
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                key TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'streamrecorder',
+                status TEXT NOT NULL,
+                stage TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                job_dir TEXT NOT NULL DEFAULT '',
+                downloaded INTEGER NOT NULL DEFAULT 0,
+                downloaded_size INTEGER NOT NULL DEFAULT 0,
+                video_path TEXT,
+                payload_json TEXT NOT NULL,
+                parts_json TEXT NOT NULL DEFAULT '[]',
+                uploaded_message_ids_json TEXT NOT NULL DEFAULT '[]',
+                forum_message_ids_json TEXT NOT NULL DEFAULT '[]',
+                topic_id INTEGER,
+                next_run_at REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_jobs_status_created
+                ON jobs (status, created_at);
+
+            CREATE TABLE IF NOT EXISTS done_jobs (
+                key TEXT PRIMARY KEY,
+                finished_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS vod_index (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT,
+                job_id TEXT,
+                forum_chat_id TEXT,
+                topic_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                message_ids_json TEXT NOT NULL DEFAULT '[]',
+                streamer TEXT NOT NULL DEFAULT '',
+                topic_name TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT 'VOD',
+                platform TEXT NOT NULL DEFAULT '',
+                duration TEXT NOT NULL DEFAULT '',
+                size_mb REAL,
+                recorded_at TEXT NOT NULL DEFAULT '',
+                finished_at TEXT NOT NULL,
+                UNIQUE(topic_id, message_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_vod_index_topic_finished
+                ON vod_index (topic_id, finished_at DESC);
+
+            CREATE TABLE IF NOT EXISTS rss_meta (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rss_items (
+                key TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                first_seen INTEGER NOT NULL,
+                next_retry INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                channel TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                url TEXT NOT NULL DEFAULT '',
+                feed TEXT NOT NULL DEFAULT '',
+                published INTEGER,
+                thumbnail TEXT,
+                media_url TEXT,
+                platform TEXT NOT NULL DEFAULT '',
+                duration REAL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_rss_items_status_next
+                ON rss_items (status, next_retry);
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                user TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cancelled_jobs (
+                key TEXT PRIMARY KEY,
+                cancelled_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS topics (
+                chat_id TEXT NOT NULL,
+                alias TEXT NOT NULL,
+                topic_id INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, alias)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_topics_chat_tid
+                ON topics (chat_id, topic_id);
+            """
+        )
+        self._conn.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
+        )
+        self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def get_schema_version(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'"
+            ).fetchone()
+            return int(row["value"]) if row else 0
+
+    # ------------------------------------------------------------------ Jobs
+
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
+        record: Dict[str, Any] = {
+            "key": row["key"],
+            "job_id": row["job_id"],
+            "payload": json.loads(row["payload_json"] or "{}"),
+            "status": row["status"],
+            "stage": row["stage"],
+            "attempts": int(row["attempts"] or 0),
+            "error": row["error"],
+            "job_dir": row["job_dir"],
+            "downloaded": bool(row["downloaded"]),
+            "downloaded_size": int(row["downloaded_size"] or 0),
+            "parts": json.loads(row["parts_json"] or "[]"),
+            "uploaded_message_ids": json.loads(row["uploaded_message_ids_json"] or "[]"),
+            "forum_message_ids": json.loads(row["forum_message_ids_json"] or "[]"),
+            "topic_id": row["topic_id"],
+            "next_run_at": float(row["next_run_at"] or 0.0),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if row["video_path"]:
+            record["video_path"] = row["video_path"]
+        return record
+
+    def upsert_job(self, record: Dict[str, Any]) -> None:
+        payload = record.get("payload") or {}
+        source = str(payload.get("source") or "streamrecorder").strip().lower()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO jobs (
+                    key, job_id, source, status, stage, attempts, error,
+                    job_dir, downloaded, downloaded_size, video_path,
+                    payload_json, parts_json, uploaded_message_ids_json,
+                    forum_message_ids_json, topic_id, next_run_at,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    job_id=excluded.job_id,
+                    source=excluded.source,
+                    status=excluded.status,
+                    stage=excluded.stage,
+                    attempts=excluded.attempts,
+                    error=excluded.error,
+                    job_dir=excluded.job_dir,
+                    downloaded=excluded.downloaded,
+                    downloaded_size=excluded.downloaded_size,
+                    video_path=excluded.video_path,
+                    payload_json=excluded.payload_json,
+                    parts_json=excluded.parts_json,
+                    uploaded_message_ids_json=excluded.uploaded_message_ids_json,
+                    forum_message_ids_json=excluded.forum_message_ids_json,
+                    topic_id=excluded.topic_id,
+                    next_run_at=excluded.next_run_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    str(record["key"]),
+                    str(record.get("job_id") or ""),
+                    source,
+                    str(record.get("status") or "queued"),
+                    str(record.get("stage") or "queued"),
+                    int(record.get("attempts") or 0),
+                    record.get("error"),
+                    str(record.get("job_dir") or ""),
+                    1 if record.get("downloaded") else 0,
+                    int(record.get("downloaded_size") or 0),
+                    record.get("video_path"),
+                    json.dumps(payload, ensure_ascii=False),
+                    json.dumps(record.get("parts") or [], ensure_ascii=False),
+                    json.dumps(record.get("uploaded_message_ids") or [], ensure_ascii=False),
+                    json.dumps(record.get("forum_message_ids") or [], ensure_ascii=False),
+                    record.get("topic_id"),
+                    float(record.get("next_run_at") or 0.0),
+                    str(record.get("created_at") or _utcnow()),
+                    str(record.get("updated_at") or _utcnow()),
+                ),
+            )
+            self._conn.commit()
+
+    def get_job(self, key: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM jobs WHERE key = ?", (key,)).fetchone()
+            return self._row_to_job(row) if row else None
+
+    def delete_job(self, key: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM jobs WHERE key = ?", (key,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_jobs(self) -> Dict[str, Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM jobs").fetchall()
+            return {row["key"]: self._row_to_job(row) for row in rows}
+
+    def list_pending_jobs(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE status IN ('queued', 'running')
+                ORDER BY created_at ASC
+                """
+            ).fetchall()
+            return [self._row_to_job(row) for row in rows]
+
+    def claim_next_queued_job(self, now: float | None = None) -> Optional[Dict[str, Any]]:
+        """Atomares Claiming des naechsten ausfuehrbaren Jobs aus der Queue."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    """
+                    SELECT * FROM jobs
+                    WHERE status = 'queued' AND next_run_at <= ?
+                    ORDER BY created_at ASC
+                    LIMIT 1
+                    """,
+                    (ts,),
+                ).fetchone()
+                if row is None:
+                    self._conn.commit()
+                    return None
+                new_attempts = int(row["attempts"] or 0) + 1
+                updated_at = _utcnow()
+                self._conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'running', attempts = ?, error = NULL, updated_at = ?
+                    WHERE key = ?
+                    """,
+                    (new_attempts, updated_at, row["key"]),
+                )
+                self._conn.commit()
+                claimed = self._row_to_job(row)
+                claimed["status"] = "running"
+                claimed["attempts"] = new_attempts
+                claimed["error"] = None
+                claimed["updated_at"] = updated_at
+                return claimed
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    # ------------------------------------------------------------- Done jobs
+
+    def mark_done(self, key: str, finished_at: float | None = None) -> None:
+        ts = time.time() if finished_at is None else float(finished_at)
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO done_jobs (key, finished_at) VALUES (?, ?)",
+                (key, ts),
+            )
+            self._conn.commit()
+
+    def is_done(self, key: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM done_jobs WHERE key = ?", (key,)
+            ).fetchone()
+            return row is not None
+
+    def list_done(self) -> Dict[str, float]:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, finished_at FROM done_jobs").fetchall()
+            return {row["key"]: float(row["finished_at"]) for row in rows}
+
+    def prune_done(self, cutoff: float) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM done_jobs WHERE finished_at < ?", (float(cutoff),)
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def complete_job_atomic(self, key: str, remember: bool = True, finished_at: float | None = None) -> None:
+        """Entfernt Job und traegt ihn transaktional in done_jobs ein."""
+        ts = time.time() if finished_at is None else float(finished_at)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM jobs WHERE key = ?", (key,))
+                if remember:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO done_jobs (key, finished_at) VALUES (?, ?)",
+                        (key, ts),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    # ------------------------------------------------------------- VOD index
+
+    def append_vod_index(self, entry: Dict[str, Any]) -> None:
+        topic_id = entry.get("topic_id")
+        message_id = entry.get("message_id")
+        if not message_id:
+            mids = entry.get("forum_message_ids") or entry.get("message_ids") or []
+            message_id = mids[0] if mids else None
+        if not isinstance(topic_id, int) or not isinstance(message_id, int):
+            return
+        mids = entry.get("message_ids") or entry.get("forum_message_ids") or [message_id]
+        size_mb = entry.get("size_mb")
+        try:
+            size_val = float(size_mb) if size_mb not in (None, "", "N/A") else None
+        except (TypeError, ValueError):
+            size_val = None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO vod_index (
+                    key, job_id, forum_chat_id, topic_id, message_id,
+                    message_ids_json, streamer, topic_name, title,
+                    platform, duration, size_mb, recorded_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(topic_id, message_id) DO UPDATE SET
+                    key=excluded.key,
+                    job_id=excluded.job_id,
+                    forum_chat_id=excluded.forum_chat_id,
+                    message_ids_json=excluded.message_ids_json,
+                    streamer=excluded.streamer,
+                    topic_name=excluded.topic_name,
+                    title=excluded.title,
+                    platform=excluded.platform,
+                    duration=excluded.duration,
+                    size_mb=excluded.size_mb,
+                    recorded_at=excluded.recorded_at,
+                    finished_at=excluded.finished_at
+                """,
+                (
+                    entry.get("key"),
+                    entry.get("job_id"),
+                    str(entry.get("forum_chat_id") or ""),
+                    topic_id,
+                    message_id,
+                    json.dumps(mids, ensure_ascii=False),
+                    str(entry.get("streamer") or ""),
+                    str(entry.get("topic_name") or ""),
+                    str(entry.get("title") or "VOD"),
+                    str(entry.get("platform") or ""),
+                    str(entry.get("duration") or ""),
+                    size_val,
+                    str(entry.get("recorded_at") or ""),
+                    str(entry.get("finished_at") or _utcnow()),
+                ),
+            )
+            self._conn.commit()
+
+    # ------------------------------------------------------------- RSS state
+
+    def load_rss_state(self) -> Dict[str, Any]:
+        state: Dict[str, Any] = {"version": 2, "initialized": False, "items": {}, "feeds": {}}
+        with self._lock:
+            for row in self._conn.execute("SELECT key, value_json FROM rss_meta").fetchall():
+                try:
+                    state[row["key"]] = json.loads(row["value_json"])
+                except json.JSONDecodeError:
+                    continue
+            items: Dict[str, Dict[str, Any]] = {}
+            for row in self._conn.execute("SELECT * FROM rss_items").fetchall():
+                entry: Dict[str, Any] = {
+                    "t": int(row["updated_at"]),
+                    "first": int(row["first_seen"]),
+                    "s": row["status"],
+                    "ch": row["channel"],
+                    "ti": row["title"],
+                    "r": row["reason"],
+                    "n": int(row["attempts"]),
+                }
+                if row["url"]:
+                    entry["u"] = row["url"]
+                if row["feed"]:
+                    entry["f"] = row["feed"]
+                if row["published"] is not None:
+                    entry["p"] = int(row["published"])
+                if row["thumbnail"]:
+                    entry["th"] = row["thumbnail"]
+                if row["media_url"]:
+                    entry["m"] = row["media_url"]
+                if row["platform"]:
+                    entry["pl"] = row["platform"]
+                if row["duration"] is not None:
+                    entry["d"] = float(row["duration"])
+                if row["next_retry"]:
+                    entry["next"] = int(row["next_retry"])
+                items[row["key"]] = entry
+            state["items"] = items
+        return state
+
+    def save_rss_state(self, state: Dict[str, Any]) -> None:
+        items = state.get("items") or {}
+        if len(items) > 20000:
+            newest = sorted(items.items(), key=lambda kv: kv[1].get("t", 0), reverse=True)[:20000]
+            items = dict(newest)
+            state["items"] = items
+
+        meta_rows = [
+            ("version", json.dumps(state.get("version", 2))),
+            ("initialized", json.dumps(bool(state.get("initialized", False)))),
+            ("feeds", json.dumps(state.get("feeds") or {}, ensure_ascii=False)),
+        ]
+        item_rows = [
+            (
+                str(key),
+                str(entry.get("s") or ""),
+                int(entry.get("t") or 0),
+                int(entry.get("first") or entry.get("t") or 0),
+                int(entry.get("next") or 0),
+                int(entry.get("n") or 0),
+                str(entry.get("ch") or ""),
+                str(entry.get("ti") or ""),
+                str(entry.get("r") or ""),
+                str(entry.get("u") or ""),
+                str(entry.get("f") or ""),
+                int(entry["p"]) if entry.get("p") not in (None, "") else None,
+                entry.get("th"),
+                entry.get("m"),
+                str(entry.get("pl") or ""),
+                float(entry["d"]) if entry.get("d") not in (None, "") else None,
+            )
+            for key, entry in items.items()
+            if isinstance(entry, dict)
+        ]
+
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO rss_meta (key, value_json) VALUES (?, ?)",
+                    meta_rows,
+                )
+                self._conn.execute("DELETE FROM rss_items")
+                if item_rows:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO rss_items (
+                            key, status, updated_at, first_seen, next_retry, attempts,
+                            channel, title, reason, url, feed, published,
+                            thumbnail, media_url, platform, duration
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        item_rows,
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    # --------------------------------------------------- Sessions & cancels
+
+    def load_sessions(self) -> Dict[str, Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id, user, created_at, expires_at FROM sessions"
+            ).fetchall()
+            return {
+                row["session_id"]: {
+                    "user": row["user"],
+                    "created_at": float(row["created_at"]),
+                    "expires_at": float(row["expires_at"]),
+                }
+                for row in rows
+            }
+
+    def save_sessions(self, sessions: Dict[str, Dict[str, Any]]) -> None:
+        now = time.time()
+        rows = [
+            (
+                str(sid),
+                str(info.get("user") or "Admin"),
+                float(info.get("created_at") or now),
+                float(info.get("expires_at") or now),
+            )
+            for sid, info in sessions.items()
+            if isinstance(info, dict)
+        ]
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM sessions")
+                if rows:
+                    self._conn.executemany(
+                        "INSERT INTO sessions (session_id, user, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                        rows,
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def load_cancelled_jobs(self) -> Dict[str, float]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, cancelled_at FROM cancelled_jobs"
+            ).fetchall()
+            return {row["key"]: float(row["cancelled_at"]) for row in rows}
+
+    def save_cancelled_jobs(self, cancelled: Dict[str, float]) -> None:
+        rows = [(str(k), float(ts)) for k, ts in cancelled.items()]
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM cancelled_jobs")
+                if rows:
+                    self._conn.executemany(
+                        "INSERT INTO cancelled_jobs (key, cancelled_at) VALUES (?, ?)",
+                        rows,
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    # ---------------------------------------------------------------- Topics
+
+    def load_topics(self) -> Dict[str, Dict[str, int]]:
+        result: Dict[str, Dict[str, int]] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT chat_id, alias, topic_id FROM topics"
+            ).fetchall()
+            for row in rows:
+                result.setdefault(row["chat_id"], {})[row["alias"]] = int(row["topic_id"])
+        return result
+
+    def save_topics(self, cache: Dict[str, Dict[str, int]]) -> None:
+        rows = []
+        for chat_id, aliases in cache.items():
+            if not isinstance(aliases, dict):
+                continue
+            for alias, tid in aliases.items():
+                if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0:
+                    rows.append((str(chat_id), str(alias), tid))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM topics")
+                if rows:
+                    self._conn.executemany(
+                        "INSERT INTO topics (chat_id, alias, topic_id) VALUES (?, ?, ?)",
+                        rows,
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "schema_version": self.get_schema_version(),
+                "jobs": self._conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0],
+                "done_jobs": self._conn.execute("SELECT COUNT(*) FROM done_jobs").fetchone()[0],
+                "vod_index": self._conn.execute("SELECT COUNT(*) FROM vod_index").fetchone()[0],
+                "rss_items": self._conn.execute("SELECT COUNT(*) FROM rss_items").fetchone()[0],
+                "sessions": self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+                "cancelled_jobs": self._conn.execute("SELECT COUNT(*) FROM cancelled_jobs").fetchone()[0],
+                "topics": self._conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0],
+            }

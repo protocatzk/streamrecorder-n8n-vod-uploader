@@ -48,11 +48,21 @@ def _coerce_chat_reference(value):
 
 
 class TopicManager:
-    def __init__(self, cache_file: str = CACHE_FILE_PATH):
+    def __init__(self, cache_file: str = CACHE_FILE_PATH, db=None):
         self.cache_file = cache_file
+        self.db = db
         # Cache structure: { str(chat_id): { streamer_key: topic_id } }
         self.cache: Dict[str, Dict[str, int]] = {}
         self._load_cache()
+
+    def set_db(self, db) -> None:
+        self.db = db
+        if db is not None:
+            db_topics = db.load_topics()
+            if db_topics:
+                self.cache = db_topics
+            elif self.cache:
+                db.save_topics(self.cache)
 
     def _load_cache(self):
         if os.path.exists(self.cache_file):
@@ -72,6 +82,11 @@ class TopicManager:
             self.cache = {}
 
     def _save_cache(self):
+        if self.db is not None:
+            try:
+                self.db.save_topics(self.cache)
+            except Exception as e:
+                logger.warning(f"Konnte Topic-Cache nicht in SQLite speichern: {e}")
         try:
             cache_dir = os.path.dirname(self.cache_file)
             if cache_dir:
