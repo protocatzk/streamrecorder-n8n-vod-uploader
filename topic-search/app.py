@@ -265,10 +265,15 @@ class SearchIndex:
     def refresh_if_needed(self) -> None:
         db_sig = self._db_signature(STATE_DB_FILE)
         if db_sig is not None:
+            if db_sig == self._db_sig and self._source == "sqlite":
+                return
             if db_sig != self._db_sig:
                 if self._load_from_sqlite(STATE_DB_FILE):
                     self._db_sig = db_sig
                     self._source = "sqlite"
+                    return
+                if self._source == "sqlite":
+                    # Vorhandenen SQLite-Snapshot bei transientem Lesefehler behalten
                     return
         self._source = "files"
         t_mtime = self._file_mtime(TOPICS_CACHE_FILE)
@@ -523,6 +528,7 @@ class SearchIndex:
                                     "size_mb": row.get("size_mb"),
                                     "recorded_at": row.get("recorded_at") or "",
                                     "finished_at": row.get("finished_at") or row.get("updated_at") or "",
+                                    "source": str(row.get("source") or "").strip().lower(),
                                     "parts": len(row.get("message_ids") or []) or 1,
                                 },
                             )
@@ -556,6 +562,7 @@ class SearchIndex:
                                     "size_mb": payload.get("filesize_mb"),
                                     "recorded_at": payload.get("recorded_at") or "",
                                     "finished_at": job.get("updated_at") or job.get("created_at") or "",
+                                    "source": str(payload.get("source") or "").strip().lower(),
                                     "parts": len(mids),
                                 },
                             )

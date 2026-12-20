@@ -84,6 +84,56 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(res_sql["results"][0]["topic_id"], 55)
             self.assertEqual(res_sql["results"][0]["vods"][0]["title"], "SQLite VOD")
 
+    def test_refresh_keeps_sqlite_when_unchanged_and_legacy_files_exist(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vod_search_sticky_sqlite_") as tmpdir:
+            base = Path(tmpdir)
+            db_path = base / "state.db"
+            topics_json = base / "topics_cache.json"
+            vod_jsonl = base / "vod_index.jsonl"
+            jobs_json = base / "jobs.json"
+
+            # Legacy-Dateien ohne source-Feld liegen gleichzeitig auf Disk
+            topics_json.write_text(json.dumps({"-10099": {"@Old": 12}}), encoding="utf-8")
+            vod_jsonl.write_text(
+                json.dumps({"topic_id": 12, "message_id": 200, "title": "Old JSONL VOD", "finished_at": "2026-01-01T00:00:00+00:00"}) + "\n",
+                encoding="utf-8",
+            )
+            jobs_json.write_text("{}", encoding="utf-8")
+
+            db = StateDB(str(db_path))
+            db.save_topics({"-10099": {"@Alice": 10}})
+            for idx, (mid, src) in enumerate([(101, "streamrecorder"), (102, "rss"), (103, "legacy")]):
+                db.append_vod_index({
+                    "topic_id": 10,
+                    "message_id": mid,
+                    "streamer": "@Alice",
+                    "topic_name": "@Alice",
+                    "title": f"SQLite {src} {idx}",
+                    "platform": "twitch",
+                    "finished_at": f"2026-12-0{idx + 1}T00:00:00+00:00",
+                    "source": src,
+                })
+            db.close()
+
+            mod = _load_topic_search({
+                "FORUM_CHAT_ID": "-10099",
+                "STATE_DB_FILE": str(db_path),
+                "TOPICS_CACHE_FILE": str(topics_json),
+                "VOD_INDEX_FILE": str(vod_jsonl),
+                "JOBS_FILE": str(jobs_json),
+            })
+
+            # Erster Refresh laedt SQLite
+            mod.INDEX.refresh_if_needed()
+            self.assertEqual(mod.INDEX._source, "sqlite")
+            # Zweiter Refresh (unveraenderte state.db) darf NICHT auf files zurueckfallen
+            mod.INDEX.refresh_if_needed()
+            self.assertEqual(mod.INDEX._source, "sqlite")
+            self.assertEqual(mod.INDEX._total_indexed_vods, 3)
+            self.assertEqual(mod.INDEX.search_vods("", source="streamrecorder")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("", source="rss")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("", source="legacy")["total"], 1)
+
     def test_fts5_vod_search_filters_recent_and_rss_feeds(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vod_search_fts_") as tmpdir:
             base = Path(tmpdir)
