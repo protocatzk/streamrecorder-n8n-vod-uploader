@@ -227,13 +227,16 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(all_res["archive"]["total_vods"], 3)
             self.assertEqual(len(all_res["facets"]["months"]), 3)
 
-            # part_urls fuer channel direct_url
+            # part_urls fuer channel direct_url & topic_display_name leer bei topic_id=0
             orphan = all_res["results"][0]
+            self.assertEqual(orphan["topic_display_name"], "")
             self.assertEqual(orphan["part_urls"], [
                 "https://t.me/c/3708809644/301",
                 "https://t.me/c/3708809644/302",
                 "https://t.me/c/3708809644/303",
             ])
+            alice_row = mod.INDEX.search_vods("", streamer="alice")["results"][0]
+            self.assertEqual(alice_row["topic_display_name"], "@Alice")
 
             # Multi-Plattform + Dauer + Größe
             multi_plat = mod.INDEX.search_vods("", platform="twitch,tiktok")

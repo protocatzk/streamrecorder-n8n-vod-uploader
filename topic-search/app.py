@@ -164,12 +164,15 @@ def _enrich_vod(item: dict[str, Any], topic_meta: dict[str, Any] | None = None) 
     src = str(item.get("source") or "").strip().lower()
     plat = str(item.get("platform") or "").strip().lower()
     streamer = str(item.get("streamer") or meta.get("display_name") or "").strip()
-    topic_name = str(item.get("topic_name") or meta.get("display_name") or streamer).strip()
+    tid = int(item.get("topic_id") or 0)
+    topic_display = str(meta.get("display_name") or item.get("topic_name") or "").strip() if tid > 0 else ""
+    topic_name = topic_display or str(item.get("topic_name") or streamer).strip()
     item["platform"] = plat
     item["source"] = src
     item["streamer"] = streamer
     item["streamer_key"] = normalize_key(topic_name or streamer)
     item["topic_name"] = topic_name
+    item["topic_display_name"] = topic_display
     item["aliases"] = list(meta.get("aliases") or [])
     item["date_ymd"] = eff_date
     item["month"] = eff_date[:7] if len(eff_date) >= 7 else ""
@@ -347,7 +350,7 @@ class SearchIndex:
                     mid,
                     _enrich_vod({
                         "topic_id": tid,
-                        "topic_name": row["topic_name"] or topic_meta.get("display_name") or (row["streamer"] or ""),
+                        "topic_name": topic_meta.get("display_name") or row["topic_name"] or (row["streamer"] or ""),
                         "topic_url": build_topic_url(tid) if tid > 0 else vod_url,
                         "message_id": mid,
                         "url": vod_url,

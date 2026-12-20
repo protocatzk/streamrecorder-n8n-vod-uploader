@@ -566,6 +566,14 @@
     }
     .tag-plat { text-transform: uppercase; }
     .tag-streamer { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; font-weight: 600; }
+    .tag-topic {
+      background: rgba(34, 211, 238, 0.12);
+      color: var(--cyan);
+      border-color: rgba(34, 211, 238, 0.3);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .tag-topic:hover { border-color: rgba(34, 211, 238, 0.65); color: #fff; }
     .tag-src-sr { color: var(--cyan); }
     .tag-src-rss { color: var(--emerald); }
     .tag-src-legacy { color: var(--amber); }
@@ -1016,6 +1024,24 @@
       return '';
     }
 
+    function normKey(s) {
+      return String(s || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    }
+
+    function streamerAndTopicTags(v, q) {
+      const streamer = v.streamer || '';
+      const topicName = v.topic_id > 0 ? (v.topic_display_name || v.topic_name || '') : '';
+      if (topicName && (!streamer || normKey(streamer) === normKey(topicName))) {
+        return `<a class="tag tag-topic" href="${esc(v.topic_url)}" target="_blank" rel="noopener" title="Telegram-Topic"># ${highlight(topicName, q)}</a>`;
+      }
+      const out = [];
+      if (streamer) out.push(`<span class="tag tag-streamer">${highlight(streamer, q)}</span>`);
+      if (topicName) {
+        out.push(`<a class="tag tag-topic" href="${esc(v.topic_url)}" target="_blank" rel="noopener" title="Telegram-Topic"># ${highlight(topicName, q)}</a>`);
+      }
+      return out.join('');
+    }
+
     function activeFilterCount() {
       let n = 0;
       if (state.platforms.size) n += state.platforms.size;
@@ -1298,7 +1324,7 @@
                 ${rows.map(v => `
                   <tr>
                     <td style="font-family:'JetBrains Mono',monospace;white-space:nowrap;">${esc(v.date_ymd || '–')}</td>
-                    <td><strong>${highlight(v.topic_name || v.streamer, q)}</strong></td>
+                    <td>${streamerAndTopicTags(v, q)}</td>
                     <td>${highlight(v.title, q)} ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}</td>
                     <td>${v.platform ? `<span class="tag tag-plat">${esc(v.platform)}</span>` : '–'}</td>
                     <td style="white-space:nowrap;">${esc(v.duration || '–')}</td>
@@ -1320,7 +1346,7 @@
                 <span>${esc(v.duration || '')}</span>
               </div>
               <div class="vod-badges" style="margin-top:7px;">
-                <span class="tag tag-streamer">${highlight(v.topic_name || v.streamer, q)}</span>
+                ${streamerAndTopicTags(v, q)}
                 ${srcTag(v.source)}
                 ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}
               </div>
@@ -1348,7 +1374,7 @@
               <div class="vod-info">
                 <div class="vod-badges">
                   ${v.platform ? `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(v.platform)};"></span>${esc(v.platform)}</span>` : ''}
-                  <span class="tag tag-streamer">${highlight(v.topic_name || v.streamer || 'VOD', q)}</span>
+                  ${streamerAndTopicTags(v, q)}
                   ${srcTag(v.source)}
                   ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}
                 </div>
