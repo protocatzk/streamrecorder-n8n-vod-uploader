@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RippersArchiv · Topic &amp; VOD Suche</title>
+  <title>RippersArchiv</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -20,11 +20,14 @@
       --text-soft: #d4d4d8;
       --muted: #8b8f9c;
       --accent: #6366f1;
-      --accent-soft: rgba(99, 102, 241, 0.14);
+      --accent-soft: rgba(99, 102, 241, 0.15);
       --accent-text: #a5b4fc;
       --cyan: #22d3ee;
-      --radius: 14px;
-      --radius-sm: 10px;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a855f7;
+      --radius: 12px;
       --shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
     }
 
@@ -34,12 +37,13 @@
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       background:
-        radial-gradient(900px 420px at 15% -12%, rgba(99, 102, 241, 0.14), transparent 60%),
-        radial-gradient(760px 380px at 90% -10%, rgba(34, 211, 238, 0.09), transparent 60%),
+        radial-gradient(900px 400px at 14% -12%, rgba(99, 102, 241, 0.13), transparent 60%),
+        radial-gradient(720px 360px at 92% -10%, rgba(34, 211, 238, 0.08), transparent 60%),
         var(--bg);
       color: var(--text);
       min-height: 100vh;
-      line-height: 1.45;
+      font-size: 13px;
+      line-height: 1.4;
     }
 
     /* Sticky Topbar */
@@ -47,816 +51,1573 @@
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(9, 9, 11, 0.78);
+      background: rgba(9, 9, 11, 0.82);
       backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
     }
 
     .topbar-inner {
-      max-width: 920px;
+      max-width: 1260px;
       margin: 0 auto;
-      padding: 0.75rem 1.15rem;
+      padding: 10px 16px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
+      gap: 12px;
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 0.7rem;
-      min-width: 0;
+      gap: 9px;
+      text-decoration: none;
+      color: var(--text);
     }
 
     .brand-logo {
-      width: 34px;
-      height: 34px;
-      flex: 0 0 auto;
-      border-radius: 10px;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
       background: linear-gradient(135deg, #6366f1 0%, #22d3ee 100%);
       display: grid;
       place-items: center;
-      box-shadow: 0 6px 18px rgba(99, 102, 241, 0.35);
+      font-weight: 800;
+      font-size: 12px;
+      color: #fff;
+      box-shadow: 0 5px 16px rgba(99, 102, 241, 0.35);
+      flex-shrink: 0;
     }
 
-    .brand-logo svg { width: 18px; height: 18px; fill: #fff; }
-    .brand-title { font-size: 0.96rem; font-weight: 700; letter-spacing: -0.02em; }
-    .brand-sub { font-size: 0.73rem; color: var(--muted); }
+    .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
 
-    .channel-pill {
+    .top-actions { display: flex; align-items: center; gap: 7px; }
+
+    .pill-btn {
       display: inline-flex;
       align-items: center;
-      gap: 0.4rem;
-      padding: 0.38rem 0.78rem;
+      gap: 4px;
+      padding: 5px 11px;
       border-radius: 999px;
-      background: var(--surface-2);
       border: 1px solid var(--border);
-      color: var(--cyan);
-      font-size: 0.8rem;
+      background: var(--surface-2);
+      color: var(--text-soft);
+      font-family: inherit;
+      font-size: 11.5px;
       font-weight: 600;
       text-decoration: none;
+      cursor: pointer;
       white-space: nowrap;
-      transition: border-color 0.15s, background 0.15s;
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
     }
+    .pill-btn:hover { border-color: var(--border-strong); background: var(--surface-hover); color: #fff; }
+    .pill-cyan { color: var(--cyan); }
+    .pill-cyan:hover { border-color: rgba(34, 211, 238, 0.45); color: var(--cyan); }
 
-    .channel-pill:hover {
-      border-color: rgba(34, 211, 238, 0.45);
-      background: var(--surface-hover);
-    }
-
-    /* Container */
+    /* Main Container */
     .container {
-      max-width: 920px;
+      max-width: 1260px;
       margin: 0 auto;
-      padding: 1.5rem 1.15rem 3.5rem;
+      padding: 14px 16px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
 
-    .hero {
-      text-align: center;
-      margin-bottom: 1.35rem;
+    /* Search Shell */
+    .search-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow);
     }
 
-    .hero h1 {
-      font-size: clamp(1.4rem, 4vw, 1.9rem);
-      font-weight: 700;
-      letter-spacing: -0.03em;
-      margin-bottom: 0.35rem;
-    }
-
-    .hero p {
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-
-    /* Search */
-    .search-box {
-      position: relative;
-      margin-bottom: 0.7rem;
-    }
+    .search-wrap { position: relative; display: flex; align-items: center; }
 
     .search-icon {
       position: absolute;
-      left: 1rem;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 18px;
-      height: 18px;
+      left: 12px;
+      width: 15px;
+      height: 15px;
       fill: var(--muted);
       pointer-events: none;
     }
 
     .search-input {
       width: 100%;
-      padding: 0.9rem 5rem 0.9rem 2.75rem;
-      font-size: 0.98rem;
-      font-family: inherit;
-      color: var(--text);
-      background: var(--surface);
+      padding: 10px 68px 10px 36px;
+      border-radius: 9px;
       border: 1px solid var(--border-strong);
-      border-radius: 12px;
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
       outline: none;
-      box-shadow: var(--shadow);
       transition: border-color 0.15s, box-shadow 0.15s;
     }
-
     .search-input:focus {
       border-color: rgba(99, 102, 241, 0.8);
-      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2), var(--shadow);
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
     }
 
-    .kbd-hint {
+    .search-right {
       position: absolute;
-      right: 0.85rem;
-      top: 50%;
-      transform: translateY(-50%);
+      right: 9px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .kbd {
       font-family: 'JetBrains Mono', monospace;
-      font-size: 0.72rem;
+      font-size: 10px;
       color: var(--muted);
-      background: var(--bg-subtle);
+      background: var(--surface);
       border: 1px solid var(--border);
-      padding: 0.14rem 0.42rem;
-      border-radius: 6px;
-      pointer-events: none;
+      padding: 1px 5px;
+      border-radius: 5px;
     }
 
-    .clear-btn {
-      position: absolute;
-      right: 0.65rem;
-      top: 50%;
-      transform: translateY(-50%);
-      background: var(--surface-2);
+    .clear-x {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
       border: 1px solid var(--border);
-      color: var(--text-soft);
-      font-size: 0.95rem;
-      line-height: 1;
-      width: 28px;
-      height: 28px;
-      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--text);
       cursor: pointer;
       display: none;
       place-items: center;
+      font-size: 14px;
+      line-height: 1;
     }
+    .clear-x.show { display: grid; }
 
-    .clear-btn:hover { background: var(--surface-hover); }
-    .clear-btn.visible { display: grid; }
-    .search-box.has-query .kbd-hint { display: none; }
-
-    /* Stats Bar */
-    .stats {
+    .mode-row {
       display: flex;
-      justify-content: space-between;
       align-items: center;
+      justify-content: space-between;
+      gap: 10px;
       flex-wrap: wrap;
-      gap: 0.4rem 1rem;
+    }
+
+    .mode-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+
+    .mode-tab {
+      padding: 5px 11px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
       color: var(--muted);
-      font-size: 0.8rem;
-      margin-bottom: 1.1rem;
-      padding: 0 0.2rem;
-      font-variant-numeric: tabular-nums;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-tab:hover { background: var(--surface-2); color: var(--text); }
+    .mode-tab.active {
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      border-color: rgba(99, 102, 241, 0.4);
     }
 
-    /* Results */
-    .results {
+    .kpi-strip {
       display: flex;
-      flex-direction: column;
-      gap: 0.85rem;
+      align-items: center;
+      gap: 12px;
+      font-size: 11.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      flex-wrap: wrap;
+    }
+    .kpi-strip strong { color: var(--text); font-weight: 600; }
+
+    /* Mobile Filter Toggle */
+    .mobile-filter-btn { display: none; }
+
+    /* Two-column Workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: 230px minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
     }
 
-    .card {
+    .workspace.no-sidebar {
+      grid-template-columns: 1fr;
+    }
+    .workspace.no-sidebar .sidebar { display: none; }
+
+    /* Sidebar */
+    .sidebar {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 1.05rem 1.15rem;
-      box-shadow: var(--shadow);
-      transition: border-color 0.15s, background 0.15s;
-    }
-
-    .card:hover {
-      border-color: var(--border-strong);
-      background: #14161c;
-    }
-
-    .card-top {
+      padding: 13px;
       display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 0.85rem;
-      flex-wrap: wrap;
+      flex-direction: column;
+      gap: 12px;
+      position: sticky;
+      top: 64px;
     }
 
-    .topic-meta {
+    .facet-group + .facet-group {
+      padding-top: 11px;
+      border-top: 1px solid var(--border);
+    }
+
+    .facet-head {
       display: flex;
       align-items: center;
-      gap: 0.75rem;
-      min-width: 0;
-      flex: 1;
+      justify-content: space-between;
+      margin-bottom: 6px;
     }
 
-    .topic-avatar {
-      width: 40px;
-      height: 40px;
-      flex: 0 0 auto;
-      border-radius: 11px;
-      background: linear-gradient(135deg, #27272a, #3f3f46);
+    .facet-title {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .link-reset {
+      background: none;
+      border: none;
+      color: var(--accent-text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .link-reset:hover { text-decoration: underline; }
+
+    .facet-check {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 5px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .facet-check:hover { background: var(--surface-2); }
+    .facet-check-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .facet-check input { accent-color: var(--accent); cursor: pointer; }
+
+    .p-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+    .facet-count {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .side-select,
+    .date-input {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11.5px;
+      outline: none;
+    }
+    .date-input { font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+    .side-select:focus, .date-input:focus { border-color: rgba(99, 102, 241, 0.75); }
+
+    .date-stack { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+
+    .chip-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+
+    .f-chip {
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-soft);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .f-chip:hover { border-color: var(--border-strong); color: #fff; }
+    .f-chip.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .switch-row input { accent-color: var(--accent); cursor: pointer; }
+
+    /* Main Column */
+    .main-col {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 13px;
+    }
+
+    .hist-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 7px;
+    }
+
+    .hist-bars {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(26px, 1fr));
+      gap: 5px;
+      align-items: end;
+    }
+
+    .hist-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+
+    .hist-bar-track {
+      width: 100%;
+      height: 38px;
+      display: flex;
+      align-items: flex-end;
+    }
+
+    .hist-bar {
+      width: 100%;
+      border-radius: 4px 4px 2px 2px;
+      background: rgba(99, 102, 241, 0.35);
+      border: 1px solid rgba(99, 102, 241, 0.6);
+      transition: background 0.15s;
+      min-height: 4px;
+    }
+
+    .hist-col:hover .hist-bar,
+    .hist-col.active .hist-bar {
+      background: var(--accent);
+      border-color: var(--accent-text);
+    }
+
+    .hist-label {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9.5px;
+      color: var(--muted);
+    }
+    .hist-col.active .hist-label { color: var(--text); font-weight: 700; }
+
+    /* Spotlight */
+    .spotlight {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: linear-gradient(120deg, rgba(99, 102, 241, 0.16), var(--surface) 72%);
+      border: 1px solid rgba(99, 102, 241, 0.38);
+      border-radius: var(--radius);
+      padding: 10px 13px;
+      flex-wrap: wrap;
+    }
+    .spotlight.show { display: flex; }
+
+    .spot-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .spot-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--surface-2);
       border: 1px solid var(--border-strong);
       display: grid;
       place-items: center;
       font-weight: 700;
-      font-size: 1rem;
-      color: #fff;
+      font-size: 14px;
+      flex-shrink: 0;
     }
+    .spot-name { font-size: 13.5px; font-weight: 700; line-height: 1.2; }
+    .spot-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .spot-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
-    .topic-heading {
-      min-width: 0;
-      flex: 1;
-    }
-
-    .topic-title {
-      font-size: 1.02rem;
-      font-weight: 650;
-      letter-spacing: -0.015em;
-      margin-bottom: 0.28rem;
-      word-break: break-word;
-    }
-
-    .aliases {
+    /* Toolbar */
+    .toolbar {
       display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       flex-wrap: wrap;
-      gap: 0.3rem;
+    }
+    .toolbar-left { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .toolbar-left strong { color: var(--text); }
+    .toolbar-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+    .select-sm {
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11.5px;
     }
 
-    .alias-chip {
-      font-size: 0.72rem;
+    .view-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+    .view-btn {
+      border: none;
+      background: transparent;
       color: var(--muted);
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      padding: 0.12rem 0.5rem;
-      border-radius: 999px;
+      padding: 5px 9px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
     }
+    .view-btn + .view-btn { border-left: 1px solid var(--border); }
+    .view-btn.active { background: var(--accent-soft); color: var(--accent-text); }
 
-    .btn-primary {
+    .active-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .active-chips:empty { display: none; }
+    .active-chip {
       display: inline-flex;
       align-items: center;
-      gap: 0.35rem;
-      background: var(--accent);
-      border: 1px solid rgba(165, 180, 252, 0.35);
-      color: #fff;
-      text-decoration: none;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      font-size: 11px;
       font-weight: 600;
-      font-size: 0.8rem;
-      padding: 0.52rem 0.88rem;
-      border-radius: 9px;
-      white-space: nowrap;
-      transition: background 0.15s, transform 0.08s;
+    }
+    .active-chip button {
+      border: none;
+      background: none;
+      color: inherit;
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
     }
 
-    .btn-primary:hover { background: #5558ee; }
-    .btn-primary:active { transform: translateY(1px); }
+    /* VOD List Cards */
+    .results-list { display: flex; flex-direction: column; gap: 7px; }
 
-    .vods-section {
-      margin-top: 0.9rem;
-      padding-top: 0.8rem;
-      border-top: 1px solid var(--border);
-    }
-
-    .vods-label {
-      font-size: 0.68rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-bottom: 0.5rem;
-    }
-
-    .vod-list {
+    .vod-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 13px;
       display: flex;
       flex-direction: column;
-      gap: 0.45rem;
+      gap: 7px;
+      transition: border-color 0.15s;
     }
+    .vod-card:hover { border-color: var(--border-strong); }
 
-    .vod-item {
+    .vod-top {
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      gap: 0.85rem;
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      padding: 0.65rem 0.82rem;
-      text-decoration: none;
-      color: var(--text);
-      transition: border-color 0.15s, background 0.15s;
+      justify-content: space-between;
+      gap: 10px;
     }
 
-    .vod-item:hover {
-      border-color: rgba(99, 102, 241, 0.45);
+    .vod-info { min-width: 0; flex: 1; }
+    .vod-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 3px; }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
       background: var(--surface-2);
+      color: var(--text-soft);
+      white-space: nowrap;
     }
+    .tag-plat { text-transform: uppercase; }
+    .tag-streamer { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; font-weight: 600; }
+    .tag-src-sr { color: var(--cyan); }
+    .tag-src-rss { color: var(--emerald); }
+    .tag-src-legacy { color: var(--amber); }
 
     .vod-title {
-      font-size: 0.86rem;
-      font-weight: 500;
-      margin-bottom: 0.15rem;
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.3;
       word-break: break-word;
+    }
+
+    mark {
+      background: rgba(245, 158, 11, 0.28);
+      color: #fef3c7;
+      padding: 0 2px;
+      border-radius: 3px;
     }
 
     .vod-meta {
-      font-size: 0.74rem;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+
+    .vod-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    .btn-open {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5px 11px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      border: none;
+      cursor: pointer;
+    }
+    .btn-open:hover { background: #5558ee; }
+
+    .btn-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--surface-2);
+      color: var(--text-soft);
+      border: 1px solid var(--border);
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .btn-icon:hover { border-color: var(--border-strong); color: #fff; }
+
+    /* Inline Detail Drawer */
+    .detail-drawer {
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11px;
+    }
+    .detail-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      color: var(--muted);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+    }
+    .detail-parts { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+
+    /* Table View */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 560px; }
+    th {
+      text-align: left;
+      padding: 8px 11px;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+    td { padding: 8px 11px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255, 255, 255, 0.025); }
+
+    /* Grid View */
+    .results-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 9px;
+    }
+    .grid-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 7px;
+      transition: border-color 0.15s;
+    }
+    .grid-card:hover { border-color: var(--border-strong); }
+    .grid-bar {
+      height: 46px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 5px 8px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: var(--text-soft);
+    }
+
+    /* Topics View */
+    .topics-list { display: flex; flex-direction: column; gap: 9px; }
+    .topic-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .topic-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .topic-meta { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .topic-vods { display: flex; flex-direction: column; gap: 4px; padding-top: 7px; border-top: 1px solid var(--border); }
+    .topic-vod-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      text-decoration: none;
+      color: var(--text);
+    }
+    .topic-vod-row:hover { border-color: rgba(99, 102, 241, 0.45); background: var(--surface-2); }
+
+    /* Pager */
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 11.5px;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
+    .pager[hidden] { display: none; }
 
-    .vod-link-badge {
-      font-size: 0.76rem;
-      color: var(--accent-text);
-      white-space: nowrap;
-      font-weight: 600;
-      flex: 0 0 auto;
-    }
-
-    .empty-vods {
-      font-size: 0.8rem;
-      color: var(--muted);
-      font-style: italic;
-    }
-
-    .empty-state {
+    .empty {
       text-align: center;
-      padding: 2.5rem 1.25rem;
-      color: var(--muted);
+      padding: 36px 16px;
       background: var(--surface);
       border: 1px dashed var(--border-strong);
       border-radius: var(--radius);
-      font-size: 0.9rem;
+      color: var(--muted);
     }
 
-    /* Tabs & Filters (#13) */
-    .mode-tabs {
-      display: flex;
-      gap: 0.45rem;
-      justify-content: center;
-      margin-bottom: 1rem;
-      flex-wrap: wrap;
+    @media (max-width: 980px) {
+      .results-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
-    .mode-tab {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text-soft);
-      font-family: inherit;
-      font-size: 0.84rem;
-      font-weight: 600;
-      padding: 0.48rem 0.95rem;
-      border-radius: 999px;
-      cursor: pointer;
-      transition: background 0.15s, border-color 0.15s, color 0.15s;
-    }
-
-    .mode-tab:hover {
-      background: var(--surface-hover);
-      border-color: var(--border-strong);
-    }
-
-    .mode-tab.is-active {
-      background: var(--accent-soft);
-      border-color: rgba(99, 102, 241, 0.55);
-      color: var(--accent-text);
-    }
-
-    .filter-bar {
-      display: flex;
-      align-items: center;
-      gap: 0.55rem;
-      flex-wrap: wrap;
-      margin-bottom: 0.85rem;
-    }
-
-    .filter-bar[hidden] { display: none; }
-
-    .filter-control {
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border-strong);
-      border-radius: 9px;
-      padding: 0.44rem 0.7rem;
-      font-family: inherit;
-      font-size: 0.82rem;
-      outline: none;
-    }
-
-    .filter-control:focus {
-      border-color: rgba(99, 102, 241, 0.8);
-    }
-
-    .filter-spacer { flex: 1; }
-
-    .btn-ghost-sm {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.3rem;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      color: var(--text-soft);
-      text-decoration: none;
-      font-family: inherit;
-      font-size: 0.78rem;
-      font-weight: 600;
-      padding: 0.44rem 0.78rem;
-      border-radius: 9px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 0.15s, border-color 0.15s;
-    }
-
-    .btn-ghost-sm:hover {
-      background: var(--surface-hover);
-      border-color: var(--border-strong);
-      color: #fff;
-    }
-
-    .card-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.45rem;
-      flex-wrap: wrap;
-    }
-
-    .vod-card-meta-row {
-      display: flex;
-      align-items: center;
-      gap: 0.45rem;
-      flex-wrap: wrap;
-      margin-bottom: 0.2rem;
-    }
-
-    .plat-tag {
-      font-size: 0.68rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      padding: 0.1rem 0.48rem;
-      border-radius: 999px;
-      background: rgba(34, 211, 238, 0.12);
-      border: 1px solid rgba(34, 211, 238, 0.3);
-      color: var(--cyan);
-    }
-
-    .streamer-link {
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--accent-text);
-      text-decoration: none;
-    }
-
-    .streamer-link:hover { text-decoration: underline; }
-
-    @media (max-width: 560px) {
-      .topbar-inner { padding: 0.65rem 0.9rem; }
-      .brand-sub { display: none; }
-      .container { padding: 1.1rem 0.9rem 2.5rem; }
-      .card { padding: 0.95rem 0.95rem; }
-      .card-top { flex-direction: column; align-items: stretch; }
-      .btn-primary { justify-content: center; width: 100%; }
-      .vod-item { flex-direction: column; align-items: flex-start; gap: 0.3rem; }
-      .kbd-hint { display: none; }
+    @media (max-width: 760px) {
+      .workspace { grid-template-columns: 1fr; }
+      .mobile-filter-btn { display: inline-flex; }
+      .sidebar {
+        display: none;
+        position: static;
+      }
+      .sidebar.open { display: flex; }
+      .results-grid { grid-template-columns: 1fr; }
+      .vod-top { flex-direction: column; align-items: stretch; }
+      .vod-actions { justify-content: flex-end; }
     }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 017.5 4h9A2.5 2.5 0 0119 6.5v11a2.5 2.5 0 01-2.5 2.5h-9A2.5 2.5 0 015 17.5v-11zm5.2 2.4v6.2l5.2-3.1-5.2-3.1z"/></svg>
-        </div>
-        <div>
-          <div class="brand-title">RippersArchiv</div>
-          <div class="brand-sub">Topic- &amp; VOD-Suche</div>
-        </div>
+      <a class="brand" href="#" id="brandHome">
+        <div class="brand-logo" aria-hidden="true">RA</div>
+        <div class="brand-title">RippersArchiv</div>
+      </a>
+      <div class="top-actions">
+        <a class="pill-btn" id="recentFeedLink" href="#" target="_blank" rel="noopener">RSS ↗</a>
+        <a class="pill-btn pill-cyan" id="channelLink" href="https://t.me/RippersArchiv" target="_blank" rel="noopener">@RippersArchiv ↗</a>
       </div>
-      <a class="channel-pill" id="channelLink" href="https://t.me/RippersArchiv" target="_blank" rel="noopener">@RippersArchiv ↗</a>
     </div>
   </header>
 
   <main class="container">
-    <section class="hero">
-      <h1>Streamer &amp; VODs finden</h1>
-      <p>Durchsuche archivierte Topics, Volltext-VOD-Titel (FTS5), Plattformen und Zeiträume.</p>
+    <section class="search-shell">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 105.05 13.06l4.2 4.2a1 1 0 001.4-1.42l-4.18-4.2A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z"/></svg>
+        <input id="qInput" class="search-input" type="search" placeholder="Suchen…" autocomplete="off" autofocus />
+        <div class="search-right">
+          <button id="clearBtn" class="clear-x" type="button" aria-label="Leeren">×</button>
+          <span class="kbd" aria-hidden="true">/</span>
+        </div>
+      </div>
+
+      <div class="mode-row">
+        <div class="mode-tabs" id="modeTabs" role="tablist">
+          <button type="button" class="mode-tab active" data-mode="all">Alle</button>
+          <button type="button" class="mode-tab" data-mode="topics">Topics</button>
+          <button type="button" class="mode-tab" data-mode="recent">Neueste</button>
+          <button type="button" class="mode-tab" data-mode="multi">Mehrteiler</button>
+          <button type="button" class="mode-tab" data-mode="unmapped">Ohne Topic</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button type="button" class="pill-btn mobile-filter-btn" id="mobileFilterBtn">Filter</button>
+          <div class="kpi-strip" id="archiveKpis"></div>
+        </div>
+      </div>
     </section>
 
-    <div class="mode-tabs" role="tablist" aria-label="Ansicht">
-      <button type="button" class="mode-tab is-active" data-mode="topics">Topics</button>
-      <button type="button" class="mode-tab" data-mode="vods">VOD-Suche</button>
-      <button type="button" class="mode-tab" data-mode="recent">Neueste Uploads</button>
-    </div>
+    <div class="workspace" id="workspace">
+      <aside class="sidebar" id="sidebar" aria-label="Filter">
+        <div class="facet-group">
+          <div class="facet-head">
+            <span class="facet-title">Plattform</span>
+            <button class="link-reset" id="resetAllBtn" type="button">Reset</button>
+          </div>
+          <div id="platformFacets"></div>
+        </div>
 
-    <div class="search-box" id="searchBox">
-      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 105.05 13.06l4.2 4.2a1 1 0 001.4-1.42l-4.18-4.2A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z"/></svg>
-      <input
-        id="searchInput"
-        class="search-input"
-        type="search"
-        placeholder="Streamer oder Alias suchen…"
-        autocomplete="off"
-        autofocus
-      />
-      <span class="kbd-hint" aria-hidden="true">/</span>
-      <button id="clearBtn" class="clear-btn" type="button" title="Suche leeren" aria-label="Suche leeren">×</button>
-    </div>
+        <div class="facet-group">
+          <div class="facet-head"><span class="facet-title">Streamer</span></div>
+          <select id="streamerSelect" class="side-select" aria-label="Streamer">
+            <option value="">Alle</option>
+          </select>
+        </div>
 
-    <div class="filter-bar" id="filterBar" hidden>
-      <select id="platformFilter" class="filter-control" aria-label="Plattform filtern">
-        <option value="">Alle Plattformen</option>
-      </select>
-      <input type="date" id="dateFromFilter" class="filter-control" aria-label="Datum von" title="Von Datum" />
-      <input type="date" id="dateToFilter" class="filter-control" aria-label="Datum bis" title="Bis Datum" />
-      <button type="button" id="resetFiltersBtn" class="btn-ghost-sm">Filter zurücksetzen</button>
-      <span class="filter-spacer"></span>
-      <a id="recentFeedLink" class="btn-ghost-sm" href="#" target="_blank" rel="noopener">RSS-Feed ↗</a>
-    </div>
+        <div class="facet-group">
+          <div class="facet-head"><span class="facet-title">Quelle</span></div>
+          <div class="chip-grid" id="sourceChips">
+            <button type="button" class="f-chip active" data-source="all">Alle</button>
+            <button type="button" class="f-chip" data-source="streamrecorder">SR</button>
+            <button type="button" class="f-chip" data-source="rss">RSS</button>
+            <button type="button" class="f-chip" data-source="legacy">Legacy</button>
+          </div>
+        </div>
 
-    <div class="stats">
-      <span id="statsLeft">Lade Index…</span>
-      <span id="statsRight"></span>
-    </div>
+        <div class="facet-group">
+          <div class="facet-head"><span class="facet-title">Zeitraum</span></div>
+          <div class="chip-grid" id="dateQuickChips">
+            <button type="button" class="f-chip active" data-range="all">Alle</button>
+            <button type="button" class="f-chip" data-range="7d">7T</button>
+            <button type="button" class="f-chip" data-range="30d">30T</button>
+            <button type="button" class="f-chip" data-range="90d">90T</button>
+          </div>
+          <div class="date-stack">
+            <input type="date" id="dateFrom" class="date-input" aria-label="Von" />
+            <input type="date" id="dateTo" class="date-input" aria-label="Bis" />
+          </div>
+        </div>
 
-    <div id="results" class="results"></div>
+        <div class="facet-group">
+          <div class="facet-head"><span class="facet-title">Dauer</span></div>
+          <div class="chip-grid" id="durChips">
+            <button type="button" class="f-chip active" data-dur="all">Alle</button>
+            <button type="button" class="f-chip" data-dur="short">&lt;30m</button>
+            <button type="button" class="f-chip" data-dur="med">30m–2h</button>
+            <button type="button" class="f-chip" data-dur="long">&gt;2h</button>
+          </div>
+        </div>
+
+        <div class="facet-group">
+          <div class="facet-head"><span class="facet-title">Größe</span></div>
+          <div class="chip-grid" id="sizeChips">
+            <button type="button" class="f-chip active" data-size="all">Alle</button>
+            <button type="button" class="f-chip" data-size="sm">&lt;500M</button>
+            <button type="button" class="f-chip" data-size="md">0.5–2G</button>
+            <button type="button" class="f-chip" data-size="lg">&gt;2G</button>
+          </div>
+        </div>
+
+        <div class="facet-group">
+          <label class="switch-row">
+            <span>Mehrteiler</span>
+            <input type="checkbox" id="multiOnly" />
+          </label>
+        </div>
+      </aside>
+
+      <section class="main-col">
+        <div class="panel" id="histPanel" hidden>
+          <div class="hist-head">
+            <span class="facet-title" id="histYear">Monate</span>
+            <span class="facet-count" id="histNote">Alle</span>
+          </div>
+          <div class="hist-bars" id="histBars"></div>
+        </div>
+
+        <div class="spotlight" id="spotlight"></div>
+
+        <div class="toolbar">
+          <div class="toolbar-left" id="resultCount">–</div>
+          <div class="toolbar-right" id="vodToolbarControls">
+            <select id="sortSelect" class="select-sm" aria-label="Sortierung">
+              <option value="newest">Neueste</option>
+              <option value="relevance">Relevanz</option>
+              <option value="oldest">Älteste</option>
+              <option value="longest">Dauer ↓</option>
+              <option value="largest">Größe ↓</option>
+              <option value="parts">Teile ↓</option>
+            </select>
+            <div class="view-toggle" role="group" aria-label="Ansicht">
+              <button type="button" class="view-btn active" data-view="list">Liste</button>
+              <button type="button" class="view-btn" data-view="table">Tabelle</button>
+              <button type="button" class="view-btn" data-view="grid">Kacheln</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="active-chips" id="activeChips"></div>
+        <div id="resultsHost"></div>
+
+        <div class="pager" id="pager" hidden>
+          <span id="pagerInfo">–</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="pill-btn" id="prevPageBtn">←</button>
+            <button type="button" class="pill-btn" id="nextPageBtn">Mehr →</button>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <script>
-    const input = document.getElementById("searchInput");
-    const searchBox = document.getElementById("searchBox");
-    const clearBtn = document.getElementById("clearBtn");
-    const filterBar = document.getElementById("filterBar");
-    const platformFilter = document.getElementById("platformFilter");
-    const dateFromFilter = document.getElementById("dateFromFilter");
-    const dateToFilter = document.getElementById("dateToFilter");
-    const resetFiltersBtn = document.getElementById("resetFiltersBtn");
-    const recentFeedLink = document.getElementById("recentFeedLink");
-    const resultsEl = document.getElementById("results");
-    const statsLeft = document.getElementById("statsLeft");
-    const statsRight = document.getElementById("statsRight");
-    const channelLink = document.getElementById("channelLink");
-
-    const basePrefix = window.location.pathname.startsWith("/search") ? "/search" : "";
-    const topicsApi = `${basePrefix}/api/search`;
+    const basePrefix = window.location.pathname.startsWith('/search') ? '/search' : '';
     const vodsApi = `${basePrefix}/api/vods`;
-    const recentApi = `${basePrefix}/api/recent`;
-    recentFeedLink.href = `${basePrefix}/feed/recent.xml`;
+    const topicsApi = `${basePrefix}/api/search`;
+    const PAGE_SIZE = 30;
 
-    let currentMode = "topics";
+    document.getElementById('recentFeedLink').href = `${basePrefix}/feed/recent.xml`;
+
+    const PLAT_COLORS = {
+      tiktok: '#6366f1',
+      twitch: '#a855f7',
+      youtube: '#f43f5e',
+      x: '#e4e4e7',
+      twitter: '#e4e4e7',
+      kick: '#10b981',
+      instagram: '#f59e0b',
+      rumble: '#22c55e',
+    };
+
+    const state = {
+      q: '',
+      mode: 'all',
+      platforms: new Set(),
+      streamer: '',
+      source: 'all',
+      month: '',
+      dateFrom: '',
+      dateTo: '',
+      dur: 'all',
+      size: 'all',
+      multiOnly: false,
+      sort: 'newest',
+      view: 'list',
+      offset: 0,
+      total: 0,
+      openDetails: new Set(),
+    };
+
     let timer = null;
     let activeController = null;
-    let knownPlatforms = [];
-    let pendingPlatformParam = "";
+    let lastStreamerSig = '';
+    let lastPlatSig = '';
 
-    function esc(str) {
-      return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
     }
 
-    function formatDate(iso) {
-      if (!iso) return "";
-      const d = new Date(iso);
-      if (isNaN(d.getTime())) return iso;
-      return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+    function highlight(text, q) {
+      const safe = esc(text);
+      const tokens = String(q || '').match(/[a-zA-Z0-9äöüÄÖÜß_]+/g);
+      if (!tokens || !tokens.length) return safe;
+      const pattern = tokens.slice(0, 6).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      return safe.replace(new RegExp(`(${pattern})`, 'ig'), '<mark>$1</mark>');
     }
 
-    function updatePlatforms(platforms) {
-      if (!Array.isArray(platforms)) return;
-      const sig = platforms.join(",");
-      if (sig === knownPlatforms.join(",")) return;
-      knownPlatforms = platforms;
-      const current = pendingPlatformParam || platformFilter.value;
-      platformFilter.innerHTML = `<option value="">Alle Plattformen</option>` +
-        platforms.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
-      if (current && platforms.includes(current)) {
-        platformFilter.value = current;
-      }
-      pendingPlatformParam = "";
+    function fmtSize(mb) {
+      const val = Number(mb || 0);
+      if (!val || val <= 0) return '–';
+      if (val >= 1024 * 1024) return (val / (1024 * 1024)).toFixed(2).replace('.', ',') + ' TB';
+      if (val >= 1024) return (val / 1024).toFixed(2).replace('.', ',') + ' GB';
+      return Math.round(val) + ' MB';
+    }
+
+    function fmtSizeGb(gb) {
+      const val = Number(gb || 0);
+      if (!val) return '';
+      return val >= 1024 ? (val / 1024).toFixed(1).replace('.', ',') + ' TB' : Math.round(val) + ' GB';
+    }
+
+    function fmtNum(n) {
+      return Number(n || 0).toLocaleString('de-DE');
+    }
+
+    function platColor(pid) {
+      return PLAT_COLORS[String(pid || '').toLowerCase()] || '#22d3ee';
+    }
+
+    function srcTag(src) {
+      if (src === 'streamrecorder') return '<span class="tag tag-src-sr">SR</span>';
+      if (src === 'rss') return '<span class="tag tag-src-rss">RSS</span>';
+      if (src === 'legacy') return '<span class="tag tag-src-legacy">Legacy</span>';
+      return '';
+    }
+
+    function activeFilterCount() {
+      let n = 0;
+      if (state.platforms.size) n += state.platforms.size;
+      if (state.streamer) n += 1;
+      if (state.source !== 'all') n += 1;
+      if (state.month) n += 1;
+      if (state.dateFrom || state.dateTo) n += 1;
+      if (state.dur !== 'all') n += 1;
+      if (state.size !== 'all') n += 1;
+      if (state.multiOnly) n += 1;
+      return n;
+    }
+
+    function updateMobileFilterBtn() {
+      const btn = document.getElementById('mobileFilterBtn');
+      const cnt = activeFilterCount();
+      btn.textContent = cnt ? `Filter (${cnt})` : 'Filter';
     }
 
     function syncUrl() {
       const url = new URL(window.location.href);
-      const q = input.value.trim();
-      if (currentMode !== "topics") url.searchParams.set("mode", currentMode);
-      else url.searchParams.delete("mode");
-      if (q && currentMode !== "recent") url.searchParams.set("q", q);
-      else url.searchParams.delete("q");
-      if (platformFilter.value) url.searchParams.set("platform", platformFilter.value);
-      else url.searchParams.delete("platform");
-      if (dateFromFilter.value) url.searchParams.set("from", dateFromFilter.value);
-      else url.searchParams.delete("from");
-      if (dateToFilter.value) url.searchParams.set("to", dateToFilter.value);
-      else url.searchParams.delete("to");
-      window.history.replaceState({}, "", url);
+      const setOrDel = (k, v) => v ? url.searchParams.set(k, v) : url.searchParams.delete(k);
+      setOrDel('q', state.q);
+      setOrDel('mode', state.mode !== 'all' ? state.mode : '');
+      setOrDel('platform', Array.from(state.platforms).sort().join(','));
+      setOrDel('streamer', state.streamer);
+      setOrDel('source', state.source !== 'all' ? state.source : '');
+      setOrDel('month', state.month);
+      setOrDel('from', state.dateFrom);
+      setOrDel('to', state.dateTo);
+      setOrDel('dur', state.dur !== 'all' ? state.dur : '');
+      setOrDel('size', state.size !== 'all' ? state.size : '');
+      setOrDel('multi', state.multiOnly ? '1' : '');
+      setOrDel('sort', state.sort !== 'newest' ? state.sort : '');
+      setOrDel('view', state.view !== 'list' ? state.view : '');
+      window.history.replaceState({}, '', url);
+    }
+
+    function syncChipGroup(sel, attr, val) {
+      document.querySelectorAll(`${sel} .f-chip`).forEach(b => {
+        b.classList.toggle('active', b.dataset[attr] === val);
+      });
+    }
+
+    function renderKpis(archive, channel) {
+      if (channel && channel.startsWith('@')) {
+        const cl = document.getElementById('channelLink');
+        cl.textContent = `${channel} ↗`;
+        cl.href = `https://t.me/${encodeURIComponent(channel.slice(1))}`;
+      }
+      if (!archive) return;
+      const parts = [`<span><strong>${fmtNum(archive.total_vods)}</strong> VODs</span>`];
+      if (archive.total_size_gb > 0) parts.push(`<span><strong>${fmtSizeGb(archive.total_size_gb)}</strong></span>`);
+      if (archive.date_min && archive.date_max) {
+        parts.push(`<span>${archive.date_min.slice(0, 7)} – ${archive.date_max.slice(0, 7)}</span>`);
+      }
+      document.getElementById('archiveKpis').innerHTML = parts.join('');
+    }
+
+    function renderPlatformFacets(platforms) {
+      if (!Array.isArray(platforms)) return;
+      const sig = JSON.stringify([platforms, Array.from(state.platforms).sort()]);
+      if (sig === lastPlatSig) return;
+      lastPlatSig = sig;
+      const host = document.getElementById('platformFacets');
+      if (!platforms.length) {
+        host.innerHTML = '<span class="facet-count">–</span>';
+        return;
+      }
+      host.innerHTML = platforms.map(p => `
+        <label class="facet-check">
+          <span class="facet-check-left">
+            <input type="checkbox" data-plat="${esc(p.id)}" ${state.platforms.has(p.id) ? 'checked' : ''} />
+            <span class="p-dot" style="background:${platColor(p.id)};"></span>
+            <span>${esc(p.id)}</span>
+          </span>
+          <span class="facet-count">${fmtNum(p.count)}</span>
+        </label>
+      `).join('');
+      host.querySelectorAll('[data-plat]').forEach(el => {
+        el.addEventListener('change', () => {
+          if (el.checked) state.platforms.add(el.dataset.plat);
+          else state.platforms.delete(el.dataset.plat);
+          state.offset = 0;
+          lastPlatSig = '';
+          runQuery();
+        });
+      });
+    }
+
+    function renderStreamerOptions(streamers) {
+      if (!Array.isArray(streamers)) return;
+      const sig = streamers.map(s => `${s.key}:${s.count}`).join(',');
+      const sel = document.getElementById('streamerSelect');
+      if (sig !== lastStreamerSig) {
+        lastStreamerSig = sig;
+        sel.innerHTML = '<option value="">Alle</option>' + streamers.map(s =>
+          `<option value="${esc(s.key)}">${esc(s.name)} (${fmtNum(s.count)})</option>`
+        ).join('');
+      }
+      sel.value = state.streamer;
+    }
+
+    function renderHistogram(months) {
+      const panel = document.getElementById('histPanel');
+      if (!Array.isArray(months) || !months.length || state.mode === 'topics') {
+        panel.hidden = true;
+        return;
+      }
+      panel.hidden = false;
+      const max = Math.max(...months.map(m => m.count), 1);
+      const years = Array.from(new Set(months.map(m => m.key.slice(0, 4))));
+      document.getElementById('histYear').textContent = years.length === 1 ? years[0] : `${years[0]}–${years[years.length - 1]}`;
+      document.getElementById('histNote').textContent = state.month || 'Alle';
+      const bars = document.getElementById('histBars');
+      bars.innerHTML = months.map(m => {
+        const px = Math.max(4, Math.round((m.count / max) * 36));
+        const active = state.month === m.key ? 'active' : '';
+        return `
+          <div class="hist-col ${active}" data-month="${esc(m.key)}" title="${esc(m.key)}: ${fmtNum(m.count)}">
+            <div class="hist-bar-track"><div class="hist-bar" style="height:${px}px;"></div></div>
+            <span class="hist-label">${esc(m.label)}</span>
+          </div>`;
+      }).join('');
+      bars.querySelectorAll('[data-month]').forEach(el => {
+        el.addEventListener('click', () => {
+          state.month = state.month === el.dataset.month ? '' : el.dataset.month;
+          state.offset = 0;
+          runQuery();
+        });
+      });
+    }
+
+    function renderSpotlight(spot) {
+      const box = document.getElementById('spotlight');
+      if (!spot || state.mode === 'topics') {
+        box.classList.remove('show');
+        box.innerHTML = '';
+        return;
+      }
+      const cleanName = String(spot.name || '?').replace(/^@/, '');
+      const initial = (cleanName.charAt(0) || '?').toUpperCase();
+      const meta = [`${fmtNum(spot.count)} VODs`, fmtSize(spot.size_mb)];
+      if (spot.last_date) meta.push(spot.last_date);
+      box.classList.add('show');
+      box.innerHTML = `
+        <div class="spot-left">
+          <div class="spot-avatar">${esc(initial)}</div>
+          <div style="min-width:0;">
+            <div class="spot-name">${esc(spot.name)}</div>
+            <div class="spot-meta">${esc(meta.filter(Boolean).join(' · '))}</div>
+          </div>
+        </div>
+        <div class="spot-actions">
+          <button type="button" class="pill-btn" data-spot-filter="${esc(spot.key)}">Filtern</button>
+          ${spot.topic_id > 0 ? `<a class="pill-btn" href="${esc(basePrefix + '/feed/' + spot.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>` : ''}
+          ${spot.topic_id > 0 ? `<a class="btn-open" href="${esc(spot.topic_url)}" target="_blank" rel="noopener">Topic →</a>` : ''}
+        </div>
+      `;
+      box.querySelector('[data-spot-filter]')?.addEventListener('click', e => {
+        state.streamer = e.currentTarget.dataset.spotFilter;
+        state.offset = 0;
+        runQuery();
+      });
+    }
+
+    function renderActiveChips() {
+      const chips = [];
+      if (state.q) chips.push([state.q, () => { state.q = ''; document.getElementById('qInput').value = ''; }]);
+      state.platforms.forEach(p => chips.push([p, () => { state.platforms.delete(p); lastPlatSig = ''; }]));
+      if (state.streamer) chips.push([state.streamer, () => { state.streamer = ''; document.getElementById('streamerSelect').value = ''; }]);
+      if (state.source !== 'all') chips.push([state.source, () => { state.source = 'all'; syncChipGroup('#sourceChips', 'source', 'all'); }]);
+      if (state.month) chips.push([state.month, () => { state.month = ''; }]);
+      if (state.dateFrom || state.dateTo) chips.push([`${state.dateFrom || '…'} – ${state.dateTo || '…'}`, () => {
+        state.dateFrom = ''; state.dateTo = '';
+        document.getElementById('dateFrom').value = '';
+        document.getElementById('dateTo').value = '';
+        syncChipGroup('#dateQuickChips', 'range', 'all');
+      }]);
+      if (state.dur !== 'all') chips.push([`Dauer: ${state.dur}`, () => { state.dur = 'all'; syncChipGroup('#durChips', 'dur', 'all'); }]);
+      if (state.size !== 'all') chips.push([`Größe: ${state.size}`, () => { state.size = 'all'; syncChipGroup('#sizeChips', 'size', 'all'); }]);
+      if (state.multiOnly) chips.push(['Mehrteiler', () => { state.multiOnly = false; document.getElementById('multiOnly').checked = false; }]);
+
+      const host = document.getElementById('activeChips');
+      host.innerHTML = chips.map((c, i) => `<span class="active-chip">${esc(c[0])}<button type="button" data-rm="${i}">×</button></span>`).join('');
+      host.querySelectorAll('[data-rm]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          chips[Number(btn.dataset.rm)][1]();
+          state.offset = 0;
+          runQuery();
+        });
+      });
     }
 
     function renderTopics(data) {
-      if (data.channel && data.channel.startsWith("@")) {
-        const clean = data.channel.slice(1);
-        channelLink.textContent = `${data.channel} ↗`;
-        channelLink.href = `https://t.me/${encodeURIComponent(clean)}`;
-      }
-      updatePlatforms(data.platforms);
-
-      statsLeft.textContent = data.query
-        ? `${data.count} Topic-Treffer für „${data.query}“`
-        : `Zeige ${data.count} von ${data.total_topics} Topics`;
-      const engineLabel = data.fts_available ? "SQLite · FTS5" : (data.source === "sqlite" ? "SQLite" : "Index");
-      statsRight.textContent = `${data.total_topics} Topics · ${data.indexed_vods} VODs · ${engineLabel}`;
-
+      document.getElementById('histPanel').hidden = true;
+      renderSpotlight(null);
+      document.getElementById('pager').hidden = true;
+      document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(data.count)}</strong> Topics`;
+      renderKpis(null, data.channel);
+      renderPlatformFacets(data.platforms?.map ? [] : []);
+      const host = document.getElementById('resultsHost');
       if (!data.results.length) {
-        resultsEl.innerHTML = `<div class="empty-state">Kein Topic für „${esc(data.query)}“ gefunden. Tipp: Wechsle auf <strong>VOD-Suche</strong>, um auch nach VOD-Titeln zu suchen.</div>`;
+        host.innerHTML = '<div class="empty">Keine Treffer</div>';
         return;
       }
-
-      resultsEl.innerHTML = data.results.map(item => {
-        const cleanName = String(item.display_name || "?").replace(/^@/, "");
-        const initial = (cleanName.charAt(0) || "?").toUpperCase();
-        const aliasesHtml = (item.aliases || [])
-          .map(a => `<span class="alias-chip">${esc(a)}</span>`)
-          .join("");
-
-        let vodsHtml = `<div class="empty-vods">Noch keine VODs im Index (neue Uploads erscheinen automatisch).</div>`;
-        if (item.vods && item.vods.length) {
-          vodsHtml = `<div class="vod-list">` + item.vods.map(v => {
-            const metaParts = [];
-            if (v.recorded_at || v.finished_at) metaParts.push(formatDate(v.recorded_at || v.finished_at));
-            if (v.platform) metaParts.push(v.platform);
-            if (v.duration && v.duration !== "N/A") metaParts.push(v.duration);
-            if (v.size_mb) metaParts.push(`${v.size_mb} MB`);
-            if (v.parts && v.parts > 1) metaParts.push(`${v.parts} Teile`);
-            return `
-              <a class="vod-item" href="${esc(v.url)}" target="_blank" rel="noopener">
-                <div>
-                  <div class="vod-title">${esc(v.title)}</div>
-                  <div class="vod-meta">${esc(metaParts.join(" · "))}</div>
-                </div>
-                <span class="vod-link-badge">Öffnen →</span>
-              </a>
-            `;
-          }).join("") + `</div>`;
-        }
-
+      host.innerHTML = '<div class="topics-list">' + data.results.map(t => {
+        const clean = String(t.display_name || '?').replace(/^@/, '');
+        const initial = (clean.charAt(0) || '?').toUpperCase();
+        const aliases = (t.aliases || []).map(a => `<span class="tag">${esc(a)}</span>`).join('');
+        const vods = (t.vods || []).map(v => `
+          <a class="topic-vod-row" href="${esc(v.url)}" target="_blank" rel="noopener">
+            <div style="min-width:0;">
+              <div style="font-size:12.5px;font-weight:500;">${esc(v.title)}</div>
+              <div class="facet-count">${esc([v.date_ymd || '', v.platform || '', v.duration || '', fmtSize(v.size_mb)].filter(Boolean).join(' · '))}</div>
+            </div>
+            <span style="color:var(--accent-text);font-weight:600;font-size:11.5px;white-space:nowrap;">↗</span>
+          </a>`).join('');
         return `
-          <article class="card">
-            <div class="card-top">
+          <article class="topic-card">
+            <div class="topic-top">
               <div class="topic-meta">
-                <div class="topic-avatar" aria-hidden="true">${esc(initial)}</div>
-                <div class="topic-heading">
-                  <h2 class="topic-title">${esc(item.display_name)}</h2>
-                  ${aliasesHtml ? `<div class="aliases">${aliasesHtml}</div>` : ""}
+                <div class="spot-avatar">${esc(initial)}</div>
+                <div style="min-width:0;">
+                  <div class="spot-name">${esc(t.display_name)}</div>
+                  ${aliases ? `<div class="vod-badges" style="margin-top:3px;margin-bottom:0;">${aliases}</div>` : ''}
                 </div>
               </div>
-              <div class="card-actions">
-                <a class="btn-ghost-sm" href="${esc(basePrefix + '/feed/' + item.topic_id + '.xml')}" target="_blank" rel="noopener" title="RSS-Feed für dieses Topic">RSS ↗</a>
-                <a class="btn-primary" href="${esc(item.topic_url)}" target="_blank" rel="noopener">Topic öffnen →</a>
+              <div class="spot-actions">
+                <button type="button" class="pill-btn" data-topic-vods="${esc(t.display_name)}">VODs</button>
+                <a class="pill-btn" href="${esc(basePrefix + '/feed/' + t.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>
+                <a class="btn-open" href="${esc(t.topic_url)}" target="_blank" rel="noopener">Topic →</a>
               </div>
             </div>
-            <div class="vods-section">
-              <div class="vods-label">Letzte VODs</div>
-              ${vodsHtml}
-            </div>
-          </article>
-        `;
-      }).join("");
+            ${vods ? `<div class="topic-vods">${vods}</div>` : ''}
+          </article>`;
+      }).join('') + '</div>';
+
+      host.querySelectorAll('[data-topic-vods]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.streamer = btn.dataset.topicVods;
+          setMode('all', true);
+        });
+      });
     }
 
     function renderVods(data) {
-      if (data.channel && data.channel.startsWith("@")) {
-        const clean = data.channel.slice(1);
-        channelLink.textContent = `${data.channel} ↗`;
-        channelLink.href = `https://t.me/${encodeURIComponent(clean)}`;
-      }
-      updatePlatforms(data.platforms);
+      state.total = Number(data.total || 0);
+      renderKpis(data.archive, data.channel);
+      renderPlatformFacets(data.facets?.platforms || []);
+      renderStreamerOptions(data.facets?.streamers || []);
+      renderHistogram(data.facets?.months || []);
+      renderSpotlight(data.spotlight);
 
-      const label = currentMode === "recent" ? "Neueste Uploads" : "VOD-Treffer";
-      statsLeft.textContent = data.query
-        ? `${data.count} ${label} für „${data.query}“`
-        : `${data.count} ${label}`;
-      const eng = data.engine === "fts5" ? "FTS5" : (data.source === "sqlite" ? "SQLite" : "Index");
-      statsRight.textContent = `${data.total_topics} Topics · ${data.indexed_vods} VODs · ${eng}`;
-
-      if (!data.results.length) {
-        resultsEl.innerHTML = `<div class="empty-state">Keine passenden VODs gefunden.</div>`;
+      document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(state.total)}</strong> Treffer`;
+      const rows = data.results || [];
+      const pager = document.getElementById('pager');
+      if (!rows.length) {
+        pager.hidden = true;
+        document.getElementById('resultsHost').innerHTML = '<div class="empty">Keine Treffer</div>';
         return;
       }
 
-      resultsEl.innerHTML = data.results.map(v => {
-        const metaParts = [];
-        if (v.recorded_at || v.finished_at) metaParts.push(formatDate(v.recorded_at || v.finished_at));
-        if (v.duration && v.duration !== "N/A") metaParts.push(v.duration);
-        if (v.size_mb) metaParts.push(`${v.size_mb} MB`);
-        if (v.parts && v.parts > 1) metaParts.push(`${v.parts} Teile`);
-        return `
-          <a class="vod-item" href="${esc(v.url)}" target="_blank" rel="noopener">
-            <div style="min-width:0;flex:1;">
-              <div class="vod-card-meta-row">
-                <span class="streamer-link">${esc(v.topic_name || v.streamer || "VOD")}</span>
-                ${v.platform ? `<span class="plat-tag">${esc(v.platform)}</span>` : ""}
+      pager.hidden = false;
+      const from = state.offset + 1;
+      const to = state.offset + rows.length;
+      document.getElementById('pagerInfo').textContent = `${fmtNum(from)}–${fmtNum(to)} / ${fmtNum(state.total)}`;
+      document.getElementById('prevPageBtn').disabled = state.offset <= 0;
+      document.getElementById('nextPageBtn').disabled = !data.has_more;
+
+      const host = document.getElementById('resultsHost');
+      const q = state.q;
+
+      if (state.view === 'table') {
+        host.innerHTML = `
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Datum</th><th>Streamer</th><th>Titel</th><th>Plattform</th><th>Dauer</th><th>Größe</th><th></th></tr></thead>
+              <tbody>
+                ${rows.map(v => `
+                  <tr>
+                    <td style="font-family:'JetBrains Mono',monospace;white-space:nowrap;">${esc(v.date_ymd || '–')}</td>
+                    <td><strong>${highlight(v.topic_name || v.streamer, q)}</strong></td>
+                    <td>${highlight(v.title, q)} ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}</td>
+                    <td>${v.platform ? `<span class="tag tag-plat">${esc(v.platform)}</span>` : '–'}</td>
+                    <td style="white-space:nowrap;">${esc(v.duration || '–')}</td>
+                    <td style="white-space:nowrap;">${esc(fmtSize(v.size_mb))}</td>
+                    <td><a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">↗</a></td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>`;
+        return;
+      }
+
+      if (state.view === 'grid') {
+        host.innerHTML = '<div class="results-grid">' + rows.map(v => `
+          <article class="grid-card">
+            <div>
+              <div class="grid-bar" style="background:linear-gradient(135deg, ${platColor(v.platform)}2e, #181a21);">
+                <span>${esc((v.platform || 'vod').toUpperCase())}</span>
+                <span>${esc(v.duration || '')}</span>
               </div>
-              <div class="vod-title">${esc(v.title)}</div>
-              <div class="vod-meta">${esc(metaParts.join(" · "))}</div>
+              <div class="vod-badges" style="margin-top:7px;">
+                <span class="tag tag-streamer">${highlight(v.topic_name || v.streamer, q)}</span>
+                ${srcTag(v.source)}
+                ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}
+              </div>
+              <div class="vod-title" style="font-size:12.5px;">${highlight(v.title, q)}</div>
             </div>
-            <span class="vod-link-badge">Öffnen →</span>
-          </a>
-        `;
-      }).join("");
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+              <span class="facet-count">${esc([v.date_ymd || '', fmtSize(v.size_mb)].filter(Boolean).join(' · '))}</span>
+              <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">↗</a>
+            </div>
+          </article>`).join('') + '</div>';
+        return;
+      }
+
+      host.innerHTML = '<div class="results-list">' + rows.map(v => {
+        const key = `${v.topic_id}:${v.message_id}`;
+        const isOpen = state.openDetails.has(key);
+        const pUrls = Array.isArray(v.part_urls) && v.part_urls.length ? v.part_urls : [v.url];
+        const partBtns = pUrls.map((u, idx) =>
+          `<a class="pill-btn" href="${esc(u)}" target="_blank" rel="noopener">Teil ${idx + 1} ↗</a>`
+        ).join('');
+        const aliasesTxt = Array.isArray(v.aliases) && v.aliases.length ? ` · ${v.aliases.slice(0, 3).join(', ')}` : '';
+        return `
+          <article class="vod-card">
+            <div class="vod-top">
+              <div class="vod-info">
+                <div class="vod-badges">
+                  ${v.platform ? `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(v.platform)};"></span>${esc(v.platform)}</span>` : ''}
+                  <span class="tag tag-streamer">${highlight(v.topic_name || v.streamer || 'VOD', q)}</span>
+                  ${srcTag(v.source)}
+                  ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}
+                </div>
+                <div class="vod-title">${highlight(v.title, q)}</div>
+                <div class="vod-meta">
+                  <span>${esc(v.date_ymd || '–')}</span>
+                  ${v.duration && v.duration !== 'N/A' ? `<span>·</span><span>${esc(v.duration)}</span>` : ''}
+                  ${v.size_mb ? `<span>·</span><span>${esc(fmtSize(v.size_mb))}</span>` : ''}
+                </div>
+              </div>
+              <div class="vod-actions">
+                <button type="button" class="btn-icon" data-toggle="${esc(key)}" title="Details">${isOpen ? '−' : '+'}</button>
+                <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">Öffnen →</a>
+              </div>
+            </div>
+            ${isOpen ? `
+              <div class="detail-drawer">
+                <div class="detail-left">
+                  <span>#${esc(v.message_id)}</span>
+                  ${v.topic_id > 0 ? `<span>· Topic #${esc(v.topic_id)}</span>` : ''}
+                  <span>${esc(aliasesTxt)}</span>
+                </div>
+                <div class="detail-parts">
+                  ${partBtns}
+                  <button type="button" class="pill-btn" data-copy-url="${esc(v.url)}">Kopieren</button>
+                </div>
+              </div>` : ''}
+          </article>`;
+      }).join('') + '</div>';
+
+      host.querySelectorAll('[data-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const k = btn.dataset.toggle;
+          if (state.openDetails.has(k)) state.openDetails.delete(k);
+          else state.openDetails.add(k);
+          renderVods(data);
+        });
+      });
+
+      host.querySelectorAll('[data-copy-url]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copyUrl);
+            const orig = btn.textContent;
+            btn.textContent = '✓';
+            setTimeout(() => { btn.textContent = orig; }, 1200);
+          } catch (_) {}
+        });
+      });
     }
 
-    function setMode(mode, triggerRun = true) {
-      currentMode = mode;
-      document.querySelectorAll(".mode-tab").forEach(btn => {
-        btn.classList.toggle("is-active", btn.dataset.mode === mode);
-      });
-      const isTopics = mode === "topics";
-      const isRecent = mode === "recent";
-      filterBar.hidden = isTopics;
-      searchBox.style.display = isRecent ? "none" : "";
-      input.placeholder = isTopics
-        ? "Streamer oder Alias suchen…"
-        : "VOD-Titel, Streamer oder Plattform suchen…";
-      if (triggerRun) runQuery();
+    function setMode(mode, trigger = true) {
+      state.mode = mode;
+      state.offset = 0;
+      const isTopics = mode === 'topics';
+      document.querySelectorAll('#modeTabs .mode-tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+      document.getElementById('workspace').classList.toggle('no-sidebar', isTopics);
+      document.getElementById('vodToolbarControls').style.display = isTopics ? 'none' : 'flex';
+      if (trigger) runQuery();
     }
 
     async function runQuery() {
       if (activeController) activeController.abort();
       activeController = new AbortController();
-      const q = input.value.trim();
-      clearBtn.classList.toggle("visible", q.length > 0);
-      searchBox.classList.toggle("has-query", q.length > 0);
+      document.getElementById('clearBtn').classList.toggle('show', state.q.length > 0);
+      updateMobileFilterBtn();
+      renderActiveChips();
       syncUrl();
 
-      let url = "";
-      if (currentMode === "topics") {
-        url = `${topicsApi}?q=${encodeURIComponent(q)}&limit=30`;
+      let url = '';
+      if (state.mode === 'topics') {
+        url = `${topicsApi}?q=${encodeURIComponent(state.q)}&limit=60`;
       } else {
         const params = new URLSearchParams();
-        if (currentMode === "vods" && q) params.set("q", q);
-        if (platformFilter.value) params.set("platform", platformFilter.value);
-        if (dateFromFilter.value) params.set("from", dateFromFilter.value);
-        if (dateToFilter.value) params.set("to", dateToFilter.value);
-        params.set("limit", "60");
-        url = `${currentMode === "recent" ? recentApi : vodsApi}?${params.toString()}`;
+        if (state.q) params.set('q', state.q);
+        params.set('mode', state.mode);
+        if (state.platforms.size) params.set('platform', Array.from(state.platforms).join(','));
+        if (state.streamer) params.set('streamer', state.streamer);
+        if (state.source !== 'all') params.set('source', state.source);
+        if (state.month) params.set('month', state.month);
+        if (state.dateFrom) params.set('from', state.dateFrom);
+        if (state.dateTo) params.set('to', state.dateTo);
+        if (state.dur !== 'all') params.set('dur', state.dur);
+        if (state.size !== 'all') params.set('size', state.size);
+        if (state.multiOnly) params.set('multi', '1');
+        params.set('sort', state.sort);
+        params.set('offset', String(state.offset));
+        params.set('limit', String(PAGE_SIZE));
+        url = `${vodsApi}?${params.toString()}`;
       }
 
       try {
         const res = await fetch(url, { signal: activeController.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (currentMode === "topics") renderTopics(data);
+        if (state.mode === 'topics') renderTopics(data);
         else renderVods(data);
       } catch (err) {
-        if (err.name === "AbortError") return;
-        resultsEl.innerHTML = `<div class="empty-state">Fehler beim Laden: ${esc(err.message)}</div>`;
+        if (err.name === 'AbortError') return;
+        document.getElementById('resultsHost').innerHTML = `<div class="empty">Fehler: ${esc(err.message)}</div>`;
       }
     }
 
-    document.querySelectorAll(".mode-tab").forEach(btn => {
-      btn.addEventListener("click", () => setMode(btn.dataset.mode || "topics"));
-    });
+    function shiftDaysIso(days) {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return d.toISOString().slice(0, 10);
+    }
 
-    input.addEventListener("input", () => {
+    // Event Bindings
+    document.getElementById('qInput').addEventListener('input', e => {
+      state.q = e.target.value.trim();
+      state.offset = 0;
       clearTimeout(timer);
-      timer = setTimeout(runQuery, 150);
+      timer = setTimeout(runQuery, 160);
     });
-
-    [platformFilter, dateFromFilter, dateToFilter].forEach(el => {
-      el.addEventListener("change", runQuery);
-    });
-
-    resetFiltersBtn.addEventListener("click", () => {
-      platformFilter.value = "";
-      dateFromFilter.value = "";
-      dateToFilter.value = "";
+    document.getElementById('clearBtn').addEventListener('click', () => {
+      state.q = '';
+      document.getElementById('qInput').value = '';
+      state.offset = 0;
       runQuery();
     });
-
-    clearBtn.addEventListener("click", () => {
-      input.value = "";
-      input.focus();
+    document.getElementById('streamerSelect').addEventListener('change', e => {
+      state.streamer = e.target.value;
+      state.offset = 0;
       runQuery();
     });
+    document.getElementById('sortSelect').addEventListener('change', e => {
+      state.sort = e.target.value;
+      state.offset = 0;
+      runQuery();
+    });
+    document.getElementById('multiOnly').addEventListener('change', e => {
+      state.multiOnly = e.target.checked;
+      state.offset = 0;
+      runQuery();
+    });
+    document.getElementById('dateFrom').addEventListener('change', e => {
+      state.dateFrom = e.target.value;
+      state.month = '';
+      state.offset = 0;
+      syncChipGroup('#dateQuickChips', 'range', 'all');
+      runQuery();
+    });
+    document.getElementById('dateTo').addEventListener('change', e => {
+      state.dateTo = e.target.value;
+      state.month = '';
+      state.offset = 0;
+      syncChipGroup('#dateQuickChips', 'range', 'all');
+      runQuery();
+    });
+    document.getElementById('mobileFilterBtn').addEventListener('click', () => {
+      document.getElementById('sidebar').classList.toggle('open');
+    });
+    document.getElementById('prevPageBtn').addEventListener('click', () => {
+      state.offset = Math.max(0, state.offset - PAGE_SIZE);
+      runQuery();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    document.getElementById('nextPageBtn').addEventListener('click', () => {
+      state.offset += PAGE_SIZE;
+      runQuery();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
 
-    document.addEventListener("keydown", e => {
-      if (e.key === "/" && currentMode !== "recent" && document.activeElement !== input && !e.ctrlKey && !e.metaKey) {
+    document.querySelectorAll('#modeTabs .mode-tab').forEach(btn => {
+      btn.addEventListener('click', () => setMode(btn.dataset.mode || 'all', true));
+    });
+    document.querySelectorAll('#sourceChips .f-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.source = btn.dataset.source;
+        state.offset = 0;
+        syncChipGroup('#sourceChips', 'source', state.source);
+        runQuery();
+      });
+    });
+    document.querySelectorAll('#dateQuickChips .f-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const r = btn.dataset.range;
+        syncChipGroup('#dateQuickChips', 'range', r);
+        state.month = '';
+        if (r === 'all') { state.dateFrom = ''; state.dateTo = ''; }
+        if (r === '7d') { state.dateFrom = shiftDaysIso(7); state.dateTo = shiftDaysIso(0); }
+        if (r === '30d') { state.dateFrom = shiftDaysIso(30); state.dateTo = shiftDaysIso(0); }
+        if (r === '90d') { state.dateFrom = shiftDaysIso(90); state.dateTo = shiftDaysIso(0); }
+        document.getElementById('dateFrom').value = state.dateFrom;
+        document.getElementById('dateTo').value = state.dateTo;
+        state.offset = 0;
+        runQuery();
+      });
+    });
+    document.querySelectorAll('#durChips .f-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.dur = btn.dataset.dur;
+        state.offset = 0;
+        syncChipGroup('#durChips', 'dur', state.dur);
+        runQuery();
+      });
+    });
+    document.querySelectorAll('#sizeChips .f-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.size = btn.dataset.size;
+        state.offset = 0;
+        syncChipGroup('#sizeChips', 'size', state.size);
+        runQuery();
+      });
+    });
+    document.querySelectorAll('.view-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.view = btn.dataset.view;
+        document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b === btn));
+        syncUrl();
+        runQuery();
+      });
+    });
+    document.getElementById('resetAllBtn').addEventListener('click', () => {
+      state.q = ''; state.platforms.clear(); state.streamer = ''; state.source = 'all';
+      state.month = ''; state.dateFrom = ''; state.dateTo = ''; state.dur = 'all';
+      state.size = 'all'; state.multiOnly = false; state.offset = 0;
+      lastPlatSig = '';
+      document.getElementById('qInput').value = '';
+      document.getElementById('streamerSelect').value = '';
+      document.getElementById('dateFrom').value = '';
+      document.getElementById('dateTo').value = '';
+      document.getElementById('multiOnly').checked = false;
+      syncChipGroup('#sourceChips', 'source', 'all');
+      syncChipGroup('#dateQuickChips', 'range', 'all');
+      syncChipGroup('#durChips', 'dur', 'all');
+      syncChipGroup('#sizeChips', 'size', 'all');
+      runQuery();
+    });
+    document.getElementById('brandHome').addEventListener('click', e => {
+      e.preventDefault();
+      document.getElementById('resetAllBtn').click();
+      setMode('all', true);
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        input.focus();
+        document.getElementById('qInput').focus();
       }
     });
 
+    // Hydrate from URL params (default mode = 'all')
     const params = new URLSearchParams(window.location.search);
-    input.value = params.get("q") || "";
-    pendingPlatformParam = (params.get("platform") || "").toLowerCase();
-    if (params.get("from")) dateFromFilter.value = params.get("from");
-    if (params.get("to")) dateToFilter.value = params.get("to");
-    const initMode = params.get("mode");
-    setMode(initMode === "vods" || initMode === "recent" ? initMode : "topics", false);
+    state.q = params.get('q') || '';
+    document.getElementById('qInput').value = state.q;
+    (params.get('platform') || '').split(',').filter(Boolean).forEach(p => state.platforms.add(p.toLowerCase()));
+    state.streamer = params.get('streamer') || '';
+    state.source = params.get('source') || 'all';
+    state.month = params.get('month') || '';
+    state.dateFrom = params.get('from') || '';
+    state.dateTo = params.get('to') || '';
+    document.getElementById('dateFrom').value = state.dateFrom;
+    document.getElementById('dateTo').value = state.dateTo;
+    state.dur = params.get('dur') || 'all';
+    state.size = params.get('size') || 'all';
+    state.multiOnly = params.get('multi') === '1';
+    document.getElementById('multiOnly').checked = state.multiOnly;
+    state.sort = params.get('sort') || 'newest';
+    document.getElementById('sortSelect').value = state.sort;
+    state.view = params.get('view') || 'list';
+    document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
+    syncChipGroup('#sourceChips', 'source', state.source);
+    syncChipGroup('#durChips', 'dur', state.dur);
+    syncChipGroup('#sizeChips', 'size', state.size);
+
+    const initMode = params.get('mode') || 'all';
+    setMode(['all', 'topics', 'recent', 'multi', 'unmapped'].includes(initMode) ? initMode : 'all', false);
     runQuery();
   </script>
 </body>

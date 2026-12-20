@@ -109,6 +109,77 @@ def _format_rfc822(iso_str: str) -> str:
         return ""
 
 
+_MONTH_LABELS = {
+    "01": "Jan", "02": "Feb", "03": "Mär", "04": "Apr",
+    "05": "Mai", "06": "Jun", "07": "Jul", "08": "Aug",
+    "09": "Sep", "10": "Okt", "11": "Nov", "12": "Dez",
+}
+
+
+def _parse_duration_sec(raw: Any) -> float:
+    if raw is None or raw == "" or str(raw).strip().upper() == "N/A":
+        return 0.0
+    if isinstance(raw, (int, float)):
+        return float(raw) if raw > 0 else 0.0
+    text = str(raw).strip().lower()
+    if text.isdigit():
+        return float(text)
+    if ":" in text:
+        parts = text.split(":")
+        try:
+            nums = [float(p) for p in parts]
+        except ValueError:
+            return 0.0
+        if len(nums) == 3:
+            return nums[0] * 3600 + nums[1] * 60 + nums[2]
+        if len(nums) == 2:
+            return nums[0] * 60 + nums[1]
+    return 0.0
+
+
+def _build_part_urls(tid: int, primary_mid: int, mids: list[Any], direct_url: str) -> list[str]:
+    clean_mids = [int(m) for m in (mids or []) if isinstance(m, int) or (isinstance(m, str) and m.isdigit())]
+    if not clean_mids:
+        clean_mids = [primary_mid]
+    if direct_url:
+        base_match = re.match(r"^(https://t\.me/(?:c/\d+|[^/]+))/\d+$", direct_url.strip())
+        if base_match:
+            prefix = base_match.group(1)
+            return [f"{prefix}/{m}" for m in clean_mids]
+        return [direct_url]
+    if tid > 0:
+        return [build_vod_url(tid, m) for m in clean_mids]
+    return []
+
+
+def _enrich_vod(item: dict[str, Any], topic_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    meta = topic_meta or {}
+    rec_date = _iso_to_date_str(item.get("recorded_at") or "")
+    fin_date = _iso_to_date_str(item.get("finished_at") or "")
+    eff_date = rec_date or fin_date
+    try:
+        sz = float(item["size_mb"]) if item.get("size_mb") not in (None, "", "N/A") else 0.0
+    except (TypeError, ValueError):
+        sz = 0.0
+    src = str(item.get("source") or "").strip().lower()
+    plat = str(item.get("platform") or "").strip().lower()
+    streamer = str(item.get("streamer") or meta.get("display_name") or "").strip()
+    topic_name = str(item.get("topic_name") or meta.get("display_name") or streamer).strip()
+    item["platform"] = plat
+    item["source"] = src
+    item["streamer"] = streamer
+    item["streamer_key"] = normalize_key(topic_name or streamer)
+    item["topic_name"] = topic_name
+    item["aliases"] = list(meta.get("aliases") or [])
+    item["date_ymd"] = eff_date
+    item["month"] = eff_date[:7] if len(eff_date) >= 7 else ""
+    item["duration_sec"] = _parse_duration_sec(item.get("duration"))
+    item["size_mb_num"] = sz
+    item["size_mb"] = round(sz, 1) if sz > 0 else None
+    item["is_forum"] = not bool(item.get("direct_url")) and int(item.get("topic_id") or 0) > 0
+    return item
+
+
 def build_rss_xml(
     *,
     title: str,
@@ -168,7 +239,9 @@ class SearchIndex:
         self._topics: dict[int, dict[str, Any]] = {}
         self._vods_by_topic: dict[int, list[dict[str, Any]]] = {}
         self._all_vods: list[dict[str, Any]] = []
+        self._vods_by_id: dict[tuple[int, int], dict[str, Any]] = {}
         self._platforms: list[str] = []
+        self._archive_summary: dict[str, Any] = {}
         self._fts_available: bool = False
         self._total_indexed_vods: int = 0
         self._source: str = "files"
@@ -267,16 +340,19 @@ class SearchIndex:
                     mids = []
                 topic_meta = topics.get(tid) or {}
                 direct_url = (row["direct_url"] if "direct_url" in row.keys() else "") or ""
+                source_val = (row["source"] if "source" in row.keys() else "") or ""
                 vod_url = direct_url or build_vod_url(tid, mid)
                 add_entry(
                     tid,
                     mid,
-                    {
+                    _enrich_vod({
                         "topic_id": tid,
                         "topic_name": row["topic_name"] or topic_meta.get("display_name") or (row["streamer"] or ""),
                         "topic_url": build_topic_url(tid) if tid > 0 else vod_url,
                         "message_id": mid,
                         "url": vod_url,
+                        "direct_url": direct_url,
+                        "part_urls": _build_part_urls(tid, mid, mids, direct_url),
                         "title": row["title"] or "VOD",
                         "streamer": row["streamer"] or topic_meta.get("display_name") or "",
                         "platform": row["platform"] or "",
@@ -284,8 +360,9 @@ class SearchIndex:
                         "size_mb": row["size_mb"],
                         "recorded_at": row["recorded_at"] or "",
                         "finished_at": row["finished_at"] or "",
+                        "source": source_val,
                         "parts": len(mids) or 1,
-                    },
+                    }, topic_meta),
                 )
 
             for row in conn.execute(
@@ -303,12 +380,14 @@ class SearchIndex:
                     add_entry(
                         tid,
                         mid,
-                        {
+                        _enrich_vod({
                             "topic_id": tid,
                             "topic_name": topic_meta.get("display_name") or payload.get("streamer") or "",
                             "topic_url": build_topic_url(tid),
                             "message_id": mid,
                             "url": build_vod_url(tid, mid),
+                            "direct_url": "",
+                            "part_urls": _build_part_urls(tid, mid, mids, ""),
                             "title": payload.get("title") or "VOD",
                             "streamer": payload.get("streamer") or "",
                             "platform": payload.get("platform") or "",
@@ -316,8 +395,9 @@ class SearchIndex:
                             "size_mb": payload.get("filesize_mb"),
                             "recorded_at": payload.get("recorded_at") or "",
                             "finished_at": row["updated_at"] or row["created_at"] or "",
+                            "source": payload.get("source") or "streamrecorder",
                             "parts": len(mids),
-                        },
+                        }, topic_meta),
                     )
 
             # Pruefen, ob FTS5-Tabelle existiert (read-only)
@@ -360,7 +440,9 @@ class SearchIndex:
             self._topics = topics
             self._vods_by_topic = sorted_by_topic
             self._all_vods = all_vods
+            self._vods_by_id = {(int(v["topic_id"]), int(v["message_id"])): v for v in all_vods}
             self._platforms = sorted(platforms_set)
+            self._archive_summary = self._compute_archive_summary(all_vods, topics)
             self._fts_available = fts_available
             self._total_indexed_vods = total
             logger.info(
@@ -489,6 +571,8 @@ class SearchIndex:
                 entry.setdefault("topic_id", tid)
                 entry.setdefault("topic_name", topic_meta.get("display_name") or entry.get("streamer") or "")
                 entry.setdefault("topic_url", build_topic_url(tid))
+                entry.setdefault("part_urls", [entry.get("url") or build_vod_url(tid, int(entry["message_id"]))])
+                _enrich_vod(entry, topic_meta)
                 enriched.append(entry)
                 plat = str(entry.get("platform") or "").strip().lower()
                 if plat:
@@ -509,40 +593,170 @@ class SearchIndex:
 
         self._vods_by_topic = sorted_by_topic
         self._all_vods = all_vods
+        self._vods_by_id = {(int(v["topic_id"]), int(v["message_id"])): v for v in all_vods}
         self._platforms = sorted(platforms_set)
+        self._archive_summary = self._compute_archive_summary(all_vods, self._topics)
         self._fts_available = False
         self._total_indexed_vods = total
+
+    @staticmethod
+    def _compute_archive_summary(
+        all_vods: list[dict[str, Any]],
+        topics: dict[int, dict[str, Any]],
+    ) -> dict[str, Any]:
+        total_mb = 0.0
+        dates: list[str] = []
+        for v in all_vods:
+            total_mb += float(v.get("size_mb_num") or 0.0)
+            d = v.get("date_ymd") or ""
+            if d:
+                dates.append(d)
+        return {
+            "total_vods": len(all_vods),
+            "total_topics": len(topics),
+            "total_size_gb": round(total_mb / 1024.0, 1),
+            "date_min": min(dates) if dates else "",
+            "date_max": max(dates) if dates else "",
+        }
+
+    @staticmethod
+    def _compute_facets(items: list[dict[str, Any]], all_vods: list[dict[str, Any]]) -> dict[str, Any]:
+        plat_counts: dict[str, int] = {}
+        src_counts: dict[str, int] = {"streamrecorder": 0, "rss": 0, "legacy": 0}
+        month_counts: dict[str, int] = {}
+        streamer_map: dict[str, dict[str, Any]] = {}
+
+        # Plattform-/Streamer-Basis immer aus all_vods (fuer stabile Checkboxes & Dropdown)
+        for v in all_vods:
+            plat = v.get("platform") or ""
+            if plat:
+                plat_counts[plat] = plat_counts.get(plat, 0) + 1
+            s_key = v.get("streamer_key") or ""
+            if s_key:
+                bucket = streamer_map.get(s_key)
+                if bucket is None:
+                    bucket = {
+                        "key": s_key,
+                        "name": v.get("topic_name") or v.get("streamer") or s_key,
+                        "topic_id": int(v.get("topic_id") or 0),
+                        "topic_url": v.get("topic_url") or "",
+                        "aliases": v.get("aliases") or [],
+                        "count": 0,
+                        "size_mb": 0.0,
+                        "last_date": "",
+                    }
+                    streamer_map[s_key] = bucket
+                bucket["count"] += 1
+                bucket["size_mb"] += float(v.get("size_mb_num") or 0.0)
+                d = v.get("date_ymd") or ""
+                if d > bucket["last_date"]:
+                    bucket["last_date"] = d
+                if not bucket["topic_id"] and int(v.get("topic_id") or 0) > 0:
+                    bucket["topic_id"] = int(v["topic_id"])
+                    bucket["topic_url"] = v.get("topic_url") or ""
+
+        # Quellen & Monats-Histogramm aus der aktuellen Treffermenge
+        for v in items:
+            src = v.get("source") or ""
+            if src in src_counts:
+                src_counts[src] += 1
+            mo = v.get("month") or ""
+            if mo:
+                month_counts[mo] = month_counts.get(mo, 0) + 1
+
+        platforms_out = [
+            {"id": pid, "count": cnt}
+            for pid, cnt in sorted(plat_counts.items(), key=lambda x: (-x[1], x[0]))
+        ]
+        months_out = [
+            {"key": mkey, "label": _MONTH_LABELS.get(mkey[5:7], mkey[5:7]), "count": cnt}
+            for mkey, cnt in sorted(month_counts.items())
+        ][-12:]
+        streamers_out = sorted(
+            (
+                {**b, "size_mb": round(b["size_mb"], 1)}
+                for b in streamer_map.values()
+            ),
+            key=lambda x: (-x["count"], x["name"].lower()),
+        )[:250]
+
+        return {
+            "platforms": platforms_out,
+            "sources": src_counts,
+            "months": months_out,
+            "streamers": streamers_out,
+        }
 
     @staticmethod
     def _matches_filters(
         item: dict[str, Any],
         *,
-        platform: str = "",
+        mode: str = "all",
+        platforms: set[str] | None = None,
+        source: str = "",
+        streamer: str = "",
+        month: str = "",
         date_from: str = "",
         date_to: str = "",
+        dur: str = "",
+        size: str = "",
+        multi_only: bool = False,
     ) -> bool:
-        if platform:
-            if str(item.get("platform") or "").strip().lower() != platform.strip().lower():
+        if (mode == "multi" or multi_only) and int(item.get("parts") or 1) <= 1:
+            return False
+        if mode == "unmapped" and int(item.get("topic_id") or 0) > 0:
+            return False
+        if platforms:
+            if str(item.get("platform") or "").strip().lower() not in platforms:
+                return False
+        if source and source != "all":
+            if str(item.get("source") or "").strip().lower() != source:
+                return False
+        if streamer:
+            s_low = streamer.strip().lower()
+            s_norm = normalize_key(streamer)
+            if s_low.isdigit() and int(item.get("topic_id") or 0) == int(s_low):
+                pass
+            elif s_norm and item.get("streamer_key") == s_norm:
+                pass
+            elif s_norm and normalize_key(item.get("streamer") or "") == s_norm:
+                pass
+            else:
+                return False
+        if month:
+            if (item.get("month") or "") != month:
                 return False
         if date_from or date_to:
-            item_date = _iso_to_date_str(item.get("recorded_at") or item.get("finished_at") or "")
+            item_date = item.get("date_ymd") or _iso_to_date_str(item.get("recorded_at") or item.get("finished_at") or "")
             if not item_date:
                 return False
             if date_from and item_date < date_from:
                 return False
             if date_to and item_date > date_to:
                 return False
+        if dur and dur != "all":
+            sec = float(item.get("duration_sec") or 0.0)
+            if sec <= 0:
+                return False
+            if dur == "short" and sec >= 1800:
+                return False
+            if dur == "med" and (sec < 1800 or sec > 7200):
+                return False
+            if dur == "long" and sec <= 7200:
+                return False
+        if size and size != "all":
+            mb = float(item.get("size_mb_num") or 0.0)
+            if mb <= 0:
+                return False
+            if size == "sm" and mb >= 500:
+                return False
+            if size == "md" and (mb < 500 or mb > 2048):
+                return False
+            if size == "lg" and mb <= 2048:
+                return False
         return True
 
-    def _query_vods_fts(
-        self,
-        query: str,
-        *,
-        platform: str = "",
-        date_from: str = "",
-        date_to: str = "",
-        limit: int = 50,
-    ) -> list[dict[str, Any]] | None:
+    def _query_vods_fts_keys(self, query: str) -> list[dict[str, Any]] | None:
         fts_query = _build_fts_query(query)
         if not fts_query or not self._fts_available or not os.path.exists(STATE_DB_FILE):
             return None
@@ -552,46 +766,20 @@ class SearchIndex:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
-                SELECT v.*, bm25(vod_index_fts) AS rank
+                SELECT v.topic_id, v.message_id, bm25(vod_index_fts) AS rank
                 FROM vod_index_fts f
                 JOIN vod_index v ON v.id = f.rowid
                 WHERE vod_index_fts MATCH ?
                 ORDER BY rank ASC, v.finished_at DESC, v.id DESC
-                LIMIT ?
                 """,
-                (fts_query, max(limit * 4, 100)),
+                (fts_query,),
             ).fetchall()
-            results: list[dict[str, Any]] = []
+            matched: list[dict[str, Any]] = []
             for row in rows:
-                tid = int(row["topic_id"])
-                mid = int(row["message_id"])
-                try:
-                    mids = json.loads(row["message_ids_json"] or "[]")
-                except json.JSONDecodeError:
-                    mids = []
-                topic_meta = self._topics.get(tid) or {}
-                direct_url = (row["direct_url"] if "direct_url" in row.keys() else "") or ""
-                vod_url = direct_url or build_vod_url(tid, mid)
-                item = {
-                    "topic_id": tid,
-                    "topic_name": row["topic_name"] or topic_meta.get("display_name") or (row["streamer"] or ""),
-                    "topic_url": build_topic_url(tid) if tid > 0 else vod_url,
-                    "message_id": mid,
-                    "url": vod_url,
-                    "title": row["title"] or "VOD",
-                    "streamer": row["streamer"] or topic_meta.get("display_name") or "",
-                    "platform": row["platform"] or "",
-                    "duration": row["duration"] or "",
-                    "size_mb": row["size_mb"],
-                    "recorded_at": row["recorded_at"] or "",
-                    "finished_at": row["finished_at"] or "",
-                    "parts": len(mids) or 1,
-                }
-                if self._matches_filters(item, platform=platform, date_from=date_from, date_to=date_to):
-                    results.append(item)
-                    if len(results) >= limit:
-                        break
-            return results
+                entry = self._vods_by_id.get((int(row["topic_id"]), int(row["message_id"])))
+                if entry is not None:
+                    matched.append(entry)
+            return matched
         except sqlite3.OperationalError as exc:
             logger.warning("FTS5-Suche fehlgeschlagen (Fallback aktiv): %s", exc)
             return None
@@ -599,44 +787,130 @@ class SearchIndex:
             if conn is not None:
                 conn.close()
 
+    def _find_spotlight(
+        self,
+        query: str,
+        streamer: str,
+        streamers_facet: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        target_norm = normalize_key(streamer) if streamer else normalize_key(query)
+        if not target_norm:
+            return None
+        if streamer and streamer.isdigit():
+            tid = int(streamer)
+            for s in streamers_facet:
+                if s["topic_id"] == tid:
+                    return s
+        for s in streamers_facet:
+            if s["key"] == target_norm:
+                return s
+            if any(normalize_key(a) == target_norm for a in (s.get("aliases") or [])):
+                return s
+        if len(target_norm) >= 3:
+            for s in streamers_facet:
+                if target_norm in s["key"] or s["key"].startswith(target_norm):
+                    return s
+        return None
+
     def search_vods(
         self,
         query: str = "",
         *,
+        mode: str = "all",
         platform: str = "",
+        source: str = "",
+        streamer: str = "",
+        month: str = "",
         date_from: str = "",
         date_to: str = "",
-        limit: int = 50,
+        dur: str = "",
+        size: str = "",
+        multi_only: bool = False,
+        sort: str = "newest",
+        offset: int = 0,
+        limit: int = 30,
         auto_refresh: bool = False,
     ) -> dict[str, Any]:
         if auto_refresh:
             self.refresh_if_needed()
         q = (query or "").strip()
-        plat = (platform or "").strip().lower()
+        mode_clean = (mode or "all").strip().lower()
+        plat_set = {p.strip().lower() for p in (platform or "").split(",") if p.strip()}
+        src_clean = (source or "").strip().lower()
+        streamer_clean = (streamer or "").strip()
+        month_clean = (month or "").strip()[:7]
         d_from = _iso_to_date_str(date_from)
         d_to = _iso_to_date_str(date_to)
+        dur_clean = (dur or "").strip().lower()
+        size_clean = (size or "").strip().lower()
+        sort_clean = (sort or ("relevance" if q else "newest")).strip().lower()
+        off = max(0, int(offset))
         lim = max(1, min(200, int(limit)))
 
         engine = "memory"
-        results: list[dict[str, Any]] | None = None
+        pool: list[dict[str, Any]] | None = None
         if q and self._source == "sqlite" and self._fts_available:
-            results = self._query_vods_fts(q, platform=plat, date_from=d_from, date_to=d_to, limit=lim)
-            if results is not None:
+            pool = self._query_vods_fts_keys(q)
+            if pool is not None:
                 engine = "fts5"
 
-        if results is None:
-            tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9äöüÄÖÜß_]+", q)]
-            results = []
-            for item in self._all_vods:
-                if not self._matches_filters(item, platform=plat, date_from=d_from, date_to=d_to):
-                    continue
-                if tokens:
-                    hay = f"{item.get('title', '')} {item.get('streamer', '')} {item.get('topic_name', '')} {item.get('platform', '')}".lower()
-                    if not all(tok in hay for tok in tokens):
-                        continue
-                results.append(item)
-                if len(results) >= lim:
-                    break
+        if pool is None:
+            if q:
+                tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9äöüÄÖÜß_]+", q)]
+                pool = [
+                    item
+                    for item in self._all_vods
+                    if all(
+                        tok in f"{item.get('title', '')} {item.get('streamer', '')} {item.get('topic_name', '')} {item.get('platform', '')}".lower()
+                        for tok in tokens
+                    )
+                ]
+            else:
+                pool = list(self._all_vods)
+
+        # Vor Monats-Filter fuer Histogramm filtern, damit andere Monate klickbar bleiben
+        pre_month = [
+            item
+            for item in pool
+            if self._matches_filters(
+                item,
+                mode=mode_clean,
+                platforms=plat_set,
+                source=src_clean,
+                streamer=streamer_clean,
+                month="",
+                date_from=d_from,
+                date_to=d_to,
+                dur=dur_clean,
+                size=size_clean,
+                multi_only=multi_only,
+            )
+        ]
+
+        if month_clean:
+            matched = [item for item in pre_month if (item.get("month") or "") == month_clean]
+        else:
+            matched = pre_month
+
+        if sort_clean == "oldest":
+            matched = sorted(matched, key=lambda x: (x.get("date_ymd") or "9999-99-99", x.get("message_id") or 0))
+        elif sort_clean == "longest":
+            matched = sorted(matched, key=lambda x: (float(x.get("duration_sec") or 0.0), x.get("date_ymd") or ""), reverse=True)
+        elif sort_clean == "largest":
+            matched = sorted(matched, key=lambda x: (float(x.get("size_mb_num") or 0.0), x.get("date_ymd") or ""), reverse=True)
+        elif sort_clean == "parts":
+            matched = sorted(matched, key=lambda x: (int(x.get("parts") or 1), x.get("date_ymd") or ""), reverse=True)
+        elif sort_clean == "newest" or (sort_clean == "relevance" and not q):
+            matched = sorted(
+                matched,
+                key=lambda x: (x.get("finished_at") or "", x.get("recorded_at") or "", x.get("message_id") or 0),
+                reverse=True,
+            )
+
+        total = len(matched)
+        page = matched[off: off + lim]
+        facets = self._compute_facets(pre_month, self._all_vods)
+        spotlight = self._find_spotlight(q, streamer_clean, facets["streamers"])
 
         return {
             "schema_version": SCHEMA_VERSION,
@@ -644,15 +918,25 @@ class SearchIndex:
             "engine": engine,
             "fts_available": self._fts_available,
             "query": q,
-            "platform": plat,
+            "mode": mode_clean,
+            "platform": ",".join(sorted(plat_set)),
             "date_from": d_from,
             "date_to": d_to,
+            "month": month_clean,
+            "sort": sort_clean,
+            "offset": off,
+            "limit": lim,
+            "total": total,
+            "has_more": (off + len(page)) < total,
             "channel": f"@{CHANNEL_USERNAME}" if CHANNEL_USERNAME else FORUM_CHAT_ID,
             "platforms": self._platforms,
+            "archive": self._archive_summary,
+            "facets": facets,
+            "spotlight": spotlight,
             "total_topics": len(self._topics),
             "indexed_vods": self._total_indexed_vods,
-            "count": len(results),
-            "results": results,
+            "count": len(page),
+            "results": page,
         }
 
     def topic_feed(self, topic_id: int, limit: int = 30) -> str | None:
@@ -790,14 +1074,41 @@ async def handle_search(request: web.Request) -> web.Response:
 
 async def handle_vod_search(request: web.Request) -> web.Response:
     q = request.query.get("q", "")
+    mode = request.query.get("mode", "all")
     platform = request.query.get("platform", "")
+    source = request.query.get("source", "")
+    streamer = request.query.get("streamer", "")
+    month = request.query.get("month", "")
     date_from = request.query.get("from", "")
     date_to = request.query.get("to", "")
+    dur = request.query.get("dur", "")
+    size = request.query.get("size", "")
+    multi_only = str(request.query.get("multi", "")).strip().lower() in ("1", "true", "yes")
+    sort = request.query.get("sort", "")
     try:
-        limit = max(1, min(200, int(request.query.get("limit", "50"))))
+        offset = max(0, int(request.query.get("offset", "0")))
     except ValueError:
-        limit = 50
-    data = INDEX.search_vods(q, platform=platform, date_from=date_from, date_to=date_to, limit=limit)
+        offset = 0
+    try:
+        limit = max(1, min(200, int(request.query.get("limit", "30"))))
+    except ValueError:
+        limit = 30
+    data = INDEX.search_vods(
+        q,
+        mode=mode,
+        platform=platform,
+        source=source,
+        streamer=streamer,
+        month=month,
+        date_from=date_from,
+        date_to=date_to,
+        dur=dur,
+        size=size,
+        multi_only=multi_only,
+        sort=sort,
+        offset=offset,
+        limit=limit,
+    )
     return web.json_response(data)
 
 

@@ -160,6 +160,106 @@ class TopicSearchTests(unittest.TestCase):
             self.assertIn("Late Night GTA 5 RP Special", global_xml)
             self.assertIn("Pasta &amp; Sauce", global_xml)
 
+    def test_archive_explorer_facets_filters_sort_pagination_and_spotlight(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vod_archive_exp_") as tmpdir:
+            base = Path(tmpdir)
+            db_path = base / "state.db"
+            db = StateDB(str(db_path))
+            db.save_topics({"-10099": {"@Alice": 10, "@Bob": 20}})
+            db.append_vod_index({
+                "topic_id": 10,
+                "message_id": 101,
+                "message_ids": [101, 102],
+                "streamer": "@Alice",
+                "topic_name": "@Alice",
+                "title": "Long Twitch Stream",
+                "platform": "twitch",
+                "duration": "3:00:00",
+                "size_mb": 3072,
+                "recorded_at": "2026-10-10T20:00:00+00:00",
+                "finished_at": "2026-10-10T23:00:00+00:00",
+                "source": "streamrecorder",
+            })
+            db.append_vod_index({
+                "topic_id": 20,
+                "message_id": 201,
+                "message_ids": [201],
+                "streamer": "@Bob",
+                "topic_name": "@Bob",
+                "title": "Short YT Clip",
+                "platform": "youtube",
+                "duration": "15:00",
+                "size_mb": 200,
+                "recorded_at": "2026-11-15T12:00:00+00:00",
+                "finished_at": "2026-11-15T12:15:00+00:00",
+                "source": "rss",
+            })
+            db.append_vod_index({
+                "topic_id": 0,
+                "message_id": 301,
+                "message_ids": [301, 302, 303],
+                "streamer": "@Orphan",
+                "topic_name": "@Orphan",
+                "title": "Legacy Multi",
+                "platform": "tiktok",
+                "duration": "1:00:00",
+                "size_mb": 1000,
+                "recorded_at": "2026-12-01T10:00:00+00:00",
+                "finished_at": "2026-12-01T11:00:00+00:00",
+                "source": "legacy",
+                "direct_url": "https://t.me/c/3708809644/301",
+            })
+            db.close()
+
+            mod = _load_topic_search({
+                "FORUM_CHAT_ID": "-10099",
+                "STATE_DB_FILE": str(db_path),
+                "TOPICS_CACHE_FILE": str(base / "missing.json"),
+                "VOD_INDEX_FILE": str(base / "missing.jsonl"),
+                "JOBS_FILE": str(base / "missing.json"),
+            })
+            mod.INDEX.refresh_if_needed()
+
+            all_res = mod.INDEX.search_vods("", sort="newest", offset=0, limit=2)
+            self.assertEqual(all_res["total"], 3)
+            self.assertEqual(len(all_res["results"]), 2)
+            self.assertTrue(all_res["has_more"])
+            self.assertEqual(all_res["archive"]["total_vods"], 3)
+            self.assertEqual(len(all_res["facets"]["months"]), 3)
+
+            # part_urls fuer channel direct_url
+            orphan = all_res["results"][0]
+            self.assertEqual(orphan["part_urls"], [
+                "https://t.me/c/3708809644/301",
+                "https://t.me/c/3708809644/302",
+                "https://t.me/c/3708809644/303",
+            ])
+
+            # Multi-Plattform + Dauer + Größe
+            multi_plat = mod.INDEX.search_vods("", platform="twitch,tiktok")
+            self.assertEqual(multi_plat["total"], 2)
+            self.assertEqual(mod.INDEX.search_vods("", dur="long")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("", size="lg")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("", source="legacy")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("", mode="multi")["total"], 2)
+            self.assertEqual(mod.INDEX.search_vods("", mode="unmapped")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("", month="2026-10")["total"], 1)
+
+            # Streamer-Filter + Spotlight
+            alice = mod.INDEX.search_vods("", streamer="alice")
+            self.assertEqual(alice["total"], 1)
+            self.assertIsNotNone(alice["spotlight"])
+            self.assertEqual(alice["spotlight"]["topic_id"], 10)
+
+            # Sortierung nach Teilen
+            by_parts = mod.INDEX.search_vods("", sort="parts")
+            self.assertEqual([r["parts"] for r in by_parts["results"]], [3, 2, 1])
+
+            # Pagination Seite 2
+            p2 = mod.INDEX.search_vods("", sort="newest", offset=2, limit=2)
+            self.assertEqual(len(p2["results"]), 1)
+            self.assertFalse(p2["has_more"])
+
 
 if __name__ == "__main__":
     unittest.main()
