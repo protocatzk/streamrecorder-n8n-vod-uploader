@@ -1036,6 +1036,7 @@ class SearchIndex:
         platform: str = "",
         source: str = "",
         streamer: str = "",
+        topic_id: str = "",
         date_mode: str = "recorded",
         month: str = "",
         date_from: str = "",
@@ -1089,6 +1090,10 @@ class SearchIndex:
             else:
                 pool = list(self._all_vods)
 
+        topic_filter = str(topic_id or "").strip()
+        if topic_filter:
+            pool = [item for item in pool if str(item.get("topic_id") or "") == topic_filter]
+
         # Exakte Phrasen & Ausschluesse (-term) nachpruefen
         if parsed_q["phrases"] or parsed_q["excludes"]:
             phrases_low = parsed_q["phrases"]
@@ -1136,7 +1141,9 @@ class SearchIndex:
         else:
             matched = pre_month
 
-        if sort_clean == "oldest":
+        if sort_clean == "upload_newest":
+            matched = sorted(matched, key=lambda x: (_iso_to_epoch(x.get("finished_at") or ""), x.get("message_id") or 0), reverse=True)
+        elif sort_clean == "oldest":
             matched = sorted(
                 matched,
                 key=lambda x: (_effective_date(x, dm_clean) or "9999-99-99", x.get("message_id") or 0),
@@ -1176,6 +1183,7 @@ class SearchIndex:
             "engine": engine,
             "fts_available": self._fts_available,
             "query": q,
+            "topic_name": next((topic["display_name"] for tid, topic in self._topics.items() if str(tid) == topic_filter), ""),
             "mode": mode_clean,
             "date_mode": dm_clean,
             "platform": ",".join(sorted(plat_set)),
@@ -1510,6 +1518,7 @@ def _extract_vod_filter_kwargs(request: web.Request, *, default_limit: int = 30,
         "platform": request.query.get("platform", ""),
         "source": request.query.get("source", ""),
         "streamer": request.query.get("streamer", ""),
+        "topic_id": request.query.get("topic_id", ""),
         "date_mode": request.query.get("date_mode", "recorded"),
         "month": request.query.get("month", ""),
         "date_from": request.query.get("from", ""),

@@ -999,7 +999,8 @@
             <a class="pill-btn" id="exportCsvLink" href="#">CSV ↓</a>
             <a class="pill-btn" id="exportJsonLink" href="#">JSON ↓</a>
             <select id="sortSelect" class="select-sm" aria-label="Sortierung">
-              <option value="newest">Neueste</option>
+              <option value="newest">Neueste Aufnahme</option>
+              <option value="upload_newest">Neuester Upload/Abschluss</option>
               <option value="relevance">Relevanz</option>
               <option value="oldest">Älteste</option>
               <option value="longest">Dauer ↓</option>
@@ -1056,6 +1057,8 @@
       mode: 'all',
       platforms: new Set(),
       streamer: '',
+      topicId: '',
+      topicName: '',
       source: 'all',
       dateMode: 'recorded',
       month: '',
@@ -1131,21 +1134,28 @@
     function streamerAndTopicTags(v, q) {
       const streamer = v.streamer || '';
       const topicName = v.topic_id > 0 ? (v.topic_display_name || v.topic_name || '') : '';
-      if (topicName && (!streamer || normKey(streamer) === normKey(topicName))) {
-        return `<a class="tag tag-topic" href="${esc(v.topic_url)}" target="_blank" rel="noopener" title="Telegram-Topic"># ${highlight(topicName, q)}</a>`;
-      }
       const out = [];
-      if (streamer) out.push(`<span class="tag tag-streamer">${highlight(streamer, q)}</span>`);
-      if (topicName) {
-        out.push(`<a class="tag tag-topic" href="${esc(v.topic_url)}" target="_blank" rel="noopener" title="Telegram-Topic"># ${highlight(topicName, q)}</a>`);
-      }
-      return out.join('');
+      if (streamer) out.push(`<span class="tag tag-streamer">Streamer: ${highlight(streamer, q)}</span>`);
+      if (topicName) out.push(`<a class="tag tag-topic" href="${esc(v.topic_url)}" target="_blank" rel="noopener" title="Telegram-Topic öffnen">Topic: ${highlight(topicName, q)} ↗</a>`);
+      return out.join(' ');
+    }
+
+    function uploadLabel(v) {
+      const raw = v.finished_at;
+      if (!raw) return '';
+      const date = new Date(raw);
+      if (Number.isNaN(date.getTime())) return v.date_up ? `Upload/Abschluss: ${v.date_up}` : '';
+      const hasTime = /[T ]\d{2}:\d{2}/.test(raw);
+      const options = { year: 'numeric', month: '2-digit', day: '2-digit' };
+      if (hasTime) { options.hour = '2-digit'; options.minute = '2-digit'; }
+      return `Upload/Abschluss: ${new Intl.DateTimeFormat('de-DE', options).format(date)}`;
     }
 
     function activeFilterCount() {
       let n = 0;
       if (state.platforms.size) n += state.platforms.size;
       if (state.streamer) n += 1;
+      if (state.topicId) n += 1;
       if (state.source !== 'all') n += 1;
       if (state.dateMode !== 'recorded') n += 1;
       if (state.month) n += 1;
@@ -1169,6 +1179,7 @@
       setOrDel('mode', state.mode !== 'all' ? state.mode : '');
       setOrDel('platform', Array.from(state.platforms).sort().join(','));
       setOrDel('streamer', state.streamer);
+      setOrDel('topic_id', state.topicId);
       setOrDel('source', state.source !== 'all' ? state.source : '');
       setOrDel('date_mode', state.dateMode !== 'recorded' ? state.dateMode : '');
       setOrDel('month', state.month);
@@ -1222,6 +1233,7 @@
       if (['all', 'recent', 'multi', 'unmapped'].includes(state.mode)) params.set('mode', state.mode);
       if (state.platforms.size) params.set('platform', Array.from(state.platforms).join(','));
       if (state.streamer) params.set('streamer', state.streamer);
+      if (state.topicId) params.set('topic_id', state.topicId);
       if (state.source !== 'all') params.set('source', state.source);
       if (state.dateMode !== 'recorded') params.set('date_mode', state.dateMode);
       if (state.month) params.set('month', state.month);
@@ -1360,6 +1372,7 @@
       const chips = [];
       if (state.q) chips.push([state.q, () => { state.q = ''; document.getElementById('qInput').value = ''; }]);
       state.platforms.forEach(p => chips.push([p, () => { state.platforms.delete(p); lastPlatSig = ''; }]));
+      if (state.topicId) chips.push([`Topic: ${state.topicName || 'Unbekannt'}`, () => { state.topicId = ''; state.topicName = ''; }]);
       if (state.streamer) chips.push([state.streamer, () => { state.streamer = ''; document.getElementById('streamerSelect').value = ''; }]);
       if (state.source !== 'all') chips.push([state.source, () => { state.source = 'all'; syncChipGroup('#sourceChips', 'source', 'all'); }]);
       if (state.dateMode !== 'recorded') chips.push(['Upload-Datum', () => { state.dateMode = 'recorded'; syncChipGroup('#dateModeChips', 'datemode', 'recorded'); }]);
@@ -1420,7 +1433,7 @@
                 </div>
               </div>
               <div class="spot-actions">
-                <button type="button" class="pill-btn" data-topic-vods="${esc(t.display_name)}">VODs</button>
+                <button type="button" class="pill-btn" data-topic-vods="${esc(t.topic_id)}" data-topic-name="${esc(t.display_name)}">Im Topic suchen</button>
                 <a class="pill-btn" href="${esc(basePrefix + '/feed/' + t.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>
                 <a class="btn-open" href="${esc(t.topic_url)}" target="_blank" rel="noopener">Topic →</a>
               </div>
@@ -1431,8 +1444,14 @@
 
       host.querySelectorAll('[data-topic-vods]').forEach(btn => {
         btn.addEventListener('click', () => {
-          state.streamer = btn.dataset.topicVods;
+          state.topicId = btn.dataset.topicVods;
+          state.topicName = btn.dataset.topicName;
+          state.streamer = '';
+          state.q = '';
+          document.getElementById('qInput').value = '';
+          document.getElementById('streamerSelect').value = '';
           setMode('all', true);
+          document.getElementById('qInput').focus();
         });
       });
     }
@@ -1599,11 +1618,11 @@
         host.innerHTML = `
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Datum</th><th>Streamer</th><th>Titel</th><th>Plattform</th><th>Dauer</th><th>Größe</th><th></th></tr></thead>
+              <thead><tr><th>Aufnahme / Upload</th><th>Streamer / Topic</th><th>Titel</th><th>Plattform</th><th>Dauer</th><th>Größe</th><th></th></tr></thead>
               <tbody>
                 ${rows.map(v => `
                   <tr>
-                    <td style="font-family:'JetBrains Mono',monospace;white-space:nowrap;">${esc(v.date_ymd || '–')}</td>
+                    <td style="font-family:'JetBrains Mono',monospace;white-space:nowrap;">${esc(v.date_rec || '–')}${uploadLabel(v) ? `<div class="facet-count">${esc(uploadLabel(v))}</div>` : ''}</td>
                     <td>${streamerAndTopicTags(v, q)}</td>
                     <td>${highlight(v.title, q)} ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}</td>
                     <td>${v.platform ? `<span class="tag tag-plat">${esc(v.platform)}</span>` : '–'}</td>
@@ -1633,7 +1652,7 @@
               <div class="vod-title" style="font-size:12.5px;">${highlight(v.title, q)}</div>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
-              <span class="facet-count">${esc([v.date_ymd || '', fmtSize(v.size_mb)].filter(Boolean).join(' · '))}</span>
+              <span class="facet-count">${esc([v.date_rec ? 'Aufnahme: ' + v.date_rec : '', uploadLabel(v), fmtSize(v.size_mb)].filter(Boolean).join(' · '))}</span>
               <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">↗</a>
             </div>
           </article>`).join('') + '</div>';
@@ -1660,7 +1679,8 @@
                 </div>
                 <div class="vod-title">${highlight(v.title, q)}</div>
                 <div class="vod-meta">
-                  <span>${esc(v.date_ymd || '–')}</span>
+                  <span>Aufnahme: ${esc(v.date_rec || '–')}</span>
+                  ${uploadLabel(v) ? `<span>·</span><span>${esc(uploadLabel(v))}</span>` : ''}
                   ${v.duration && v.duration !== 'N/A' ? `<span>·</span><span>${esc(v.duration)}</span>` : ''}
                   ${v.size_mb ? `<span>·</span><span>${esc(fmtSize(v.size_mb))}</span>` : ''}
                 </div>
@@ -1746,7 +1766,11 @@
         else if (state.mode === 'stats') {
           if (state.statsTab === 'unmapped') renderStatsUnmapped(data);
           else renderStatsOverview(data);
-        } else renderVods(data);
+        } else {
+          state.topicName = data.topic_name || '';
+          renderActiveChips();
+          renderVods(data);
+        }
       } catch (err) {
         if (err.name === 'AbortError') return;
         document.getElementById('resultsHost').innerHTML = `<div class="empty">Fehler: ${esc(err.message)}</div>`;
@@ -1874,7 +1898,7 @@
       });
     });
     document.getElementById('resetAllBtn').addEventListener('click', () => {
-      state.q = ''; state.platforms.clear(); state.streamer = ''; state.source = 'all';
+      state.q = ''; state.platforms.clear(); state.streamer = ''; state.topicId = ''; state.topicName = ''; state.source = 'all';
       state.dateMode = 'recorded'; state.month = ''; state.dateFrom = ''; state.dateTo = '';
       state.dur = 'all'; state.size = 'all'; state.multiOnly = false; state.offset = 0;
       lastPlatSig = '';
@@ -1946,6 +1970,7 @@
     document.getElementById('qInput').value = state.q;
     (params.get('platform') || '').split(',').filter(Boolean).forEach(p => state.platforms.add(p.toLowerCase()));
     state.streamer = params.get('streamer') || '';
+    state.topicId = params.get('topic_id') || '';
     state.source = params.get('source') || 'all';
     state.dateMode = params.get('date_mode') === 'uploaded' ? 'uploaded' : 'recorded';
     state.month = params.get('month') || '';
