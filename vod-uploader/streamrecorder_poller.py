@@ -43,6 +43,10 @@ class StreamrecorderError(Exception):
     """Allgemeiner Fehler beim Polling von Streamrecorder."""
 
 
+class TransientStreamrecorderError(StreamrecorderError):
+    """Voruebergehender API-Fehler, der erneut versucht werden kann."""
+
+
 class CookieExpiredError(StreamrecorderError):
     """Session-Cookie ist abgelaufen oder ungueltig."""
 
@@ -271,6 +275,17 @@ class StreamrecorderPoller:
             raise CookieExpiredError(f"Keine Cookies aus {filename} lesbar")
         return cookie_str
 
+    async def _retry_request(self, operation: Callable[[], Awaitable], label: str):
+        for attempt in range(3):
+            try:
+                return await operation()
+            except (TransientStreamrecorderError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                if attempt == 2:
+                    raise
+                delay = 5 * (2 ** attempt)
+                logger.warning("Streamrecorder %s: %s; erneuter Versuch in %ds", label, exc, delay)
+                await asyncio.sleep(delay)
+
     async def _fetch_targets(self, session: aiohttp.ClientSession, cookie: str) -> list[StreamrecorderTarget]:
         headers = {
             "Cookie": cookie,
@@ -282,6 +297,8 @@ class StreamrecorderPoller:
             body = await resp.text()
             if resp.status in (401, 403):
                 raise CookieExpiredError(f"/userrecordings HTTP {resp.status}")
+            if resp.status in (429, 500, 502, 503, 504):
+                raise TransientStreamrecorderError(f"/userrecordings HTTP {resp.status}")
             if resp.status >= 400:
                 raise StreamrecorderError(f"/userrecordings HTTP {resp.status}")
             return parse_targets_html(body)
@@ -308,6 +325,10 @@ class StreamrecorderPoller:
         async with session.get(RECORDINGS_API_URL, headers=headers, params=params) as resp:
             if resp.status in (401, 403):
                 raise CookieExpiredError(f"/api/user/recordingsv2 HTTP {resp.status}")
+            if resp.status in (429, 500, 502, 503, 504):
+                raise TransientStreamrecorderError(
+                    f"/api/user/recordingsv2 (target {target_id}) HTTP {resp.status}"
+                )
             if resp.status >= 400:
                 raise StreamrecorderError(
                     f"/api/user/recordingsv2 (target {target_id}) HTTP {resp.status}"
@@ -334,13 +355,24 @@ class StreamrecorderPoller:
         }
         try:
             cookie = self._load_cookie(account)
-            targets = await self._fetch_targets(session, cookie)
+            targets = await self._retry_request(lambda: self._fetch_targets(session, cookie), "Targets")
             acc_summary["targets"] = len(targets)
 
+            target_errors = []
             for target in targets:
                 if self._stopping:
                     break
-                data = await self._fetch_recordings(session, cookie, target.target_id)
+                try:
+                    data = await self._retry_request(
+                        lambda: self._fetch_recordings(session, cookie, target.target_id),
+                        f"Target {target.target_id}",
+                    )
+                except CookieExpiredError:
+                    raise
+                except (StreamrecorderError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    target_errors.append(f"Target {target.target_id}: {type(exc).__name__}: {exc}")
+                    logger.warning("Streamrecorder[%s]: %s", account, target_errors[-1])
+                    continue
                 videos = extract_finished_videos(
                     data,
                     cookie=cookie,
@@ -399,7 +431,11 @@ class StreamrecorderPoller:
                             "status": "enqueued",
                         })
 
-            acc_summary["ok"] = True
+            if target_errors:
+                acc_summary["error"] = "; ".join(target_errors)
+                await self._alert(account, f"Streamrecorder-Poller Fehler ({account})", acc_summary["error"])
+            else:
+                acc_summary["ok"] = True
         except CookieExpiredError as exc:
             acc_summary["error"] = str(exc)
             logger.warning("Streamrecorder[%s]: Cookie-Problem: %s", account, exc)

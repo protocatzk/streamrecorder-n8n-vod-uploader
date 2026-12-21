@@ -11,6 +11,7 @@ from streamrecorder_poller import (  # noqa: E402
     CookieExpiredError,
     StreamrecorderError,
     StreamrecorderPoller,
+    TransientStreamrecorderError,
     extract_finished_videos,
     parse_targets_html,
 )
@@ -87,6 +88,34 @@ class StreamrecorderPollerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(v["chat_id"], "-1001")
         self.assertEqual(v["cookie"], "sid=abc")
         self.assertEqual(v["player_url"], "https://streamrecorder.io/userrecordings/recording/tok123")
+
+    async def test_transient_request_retries_but_cookie_error_does_not(self) -> None:
+        poller = StreamrecorderPoller(on_item=mock.AsyncMock(), cookie_files={}, cookies_dir=".")
+        request = mock.AsyncMock(side_effect=[TransientStreamrecorderError("HTTP 502"), {"data": []}])
+        with mock.patch("streamrecorder_poller.asyncio.sleep", new_callable=mock.AsyncMock) as sleep:
+            self.assertEqual(await poller._retry_request(request, "test"), {"data": []})
+        self.assertEqual(request.await_count, 2)
+        sleep.assert_awaited_once_with(5)
+        request = mock.AsyncMock(side_effect=CookieExpiredError("HTTP 401"))
+        with self.assertRaises(CookieExpiredError):
+            await poller._retry_request(request, "test")
+        self.assertEqual(request.await_count, 1)
+
+    async def test_failed_target_does_not_block_next_target(self) -> None:
+        alert = mock.AsyncMock()
+        poller = StreamrecorderPoller(on_item=mock.AsyncMock(), on_cookie_alert=alert,
+                                     cookie_files={"acc": "unused"}, cookies_dir=".")
+        with (mock.patch.object(poller, "_load_cookie", return_value="sid=abc"),
+              mock.patch.object(poller, "_fetch_targets", mock.AsyncMock(return_value=parse_targets_html(SAMPLE_HTML))),
+              mock.patch.object(poller, "_fetch_recordings", mock.AsyncMock(side_effect=[
+                  TransientStreamrecorderError("HTTP 502"), TransientStreamrecorderError("HTTP 502"),
+                  TransientStreamrecorderError("HTTP 502"), SAMPLE_API])),
+              mock.patch("streamrecorder_poller.asyncio.sleep", new_callable=mock.AsyncMock)):
+            result = await poller._poll_account(None, "acc", set())
+        self.assertFalse(result["ok"])
+        self.assertIn("101", result["error"])
+        self.assertEqual(result["found"], 1)
+        alert.assert_awaited_once()
 
     async def test_shadow_mode_never_enqueues(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vod_sr_test_") as tmpdir:
