@@ -3,35 +3,52 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ripper VOD | Login</title>
+  <title>Ripper VOD · Anmeldung</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/login.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/voduploader/static/login.css?v=20261221">
 </head>
 <body>
-  <div class="login-card">
-    <div class="brand-icon">
-      <svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10.5 6l-5-3v6l5-3z"/></svg>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 017.5 4h9A2.5 2.5 0 0119 6.5v11a2.5 2.5 0 01-2.5 2.5h-9A2.5 2.5 0 015 17.5v-11zm5.2 2.4v6.2l5.2-3.1-5.2-3.1z"/></svg>
+        </div>
+        <div><div class="brand-title">Ripper VOD</div><div class="brand-subtitle">VOD Uploader</div></div>
+      </div>
+      <span class="topbar-label">Anmeldung</span>
     </div>
-    <h1>VOD Uploader Dashboard</h1>
-    <p class="desc">Klicke auf den Button, um die Anmeldung direkt in Telegram freizugeben.</p>
+  </header>
 
-    <a id="tgLink" href="#" target="_blank" class="btn-tg">
-      <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.75-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z"/></svg>
-      Mit Telegram bestätigen
-    </a>
+  <main class="login-main">
+    <section class="login-card" aria-labelledby="loginTitle">
+      <div class="card-heading">
+        <span class="eyebrow"><span class="eyebrow-dot"></span> GESCHÜTZTER BEREICH</span>
+        <h1 id="loginTitle">Willkommen zurück</h1>
+        <p class="desc">Melde dich mit Telegram an, um auf das VOD Uploader Dashboard zuzugreifen.</p>
+      </div>
 
-    <div class="status-box" id="statusBox">
-      <div class="spinner" id="spinner"></div>
-      <span id="statusText">Initialisiere Login-Token...</span>
-    </div>
-
-    <div class="info-footer">
-      Nur autorisierte Konten (@Ripperchieff, @x42067) haben Zugriff.
-    </div>
-  </div>
-
+      <div class="login-content">
+        <div class="step-heading"><span class="step-number">01</span><span>ANMELDUNG BESTÄTIGEN</span></div>
+        <p class="step-desc">Öffne Telegram und gib die Anmeldung dort frei.</p>
+        <a id="tgLink" href="#" target="_blank" rel="noopener" class="btn-tg">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.75-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z"/></svg>
+          Mit Telegram bestätigen <span class="button-arrow" aria-hidden="true">↗</span>
+        </a>
+        <div class="status-box" id="statusBox" role="status" aria-live="polite">
+          <div class="spinner" id="spinner" aria-hidden="true"></div>
+          <span id="statusText">Anmeldung wird vorbereitet…</span>
+        </div>
+      </div>
+      <div class="info-footer">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.2 8 11 4.6-1.8 8-6 8-11V5l-8-3zm0 2.1 6 2.2V11c0 3.8-2.4 7.1-6 8.8C8.4 18.1 6 14.8 6 11V6.3l6-2.2z"/></svg>
+        Zugriff nur für autorisierte Telegram-Konten.
+      </div>
+    </section>
+    <p class="page-footer">RIPPER VOD <span>·</span> VOD UPLOADER</p>
+  </main>
   <script src="/voduploader/static/login.js"></script>
 </body>
 </html>
