@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import html
 import io
 import json
 import logging
@@ -21,6 +22,7 @@ logging.basicConfig(
 logger = logging.getLogger("topic_search")
 
 PORT = int(os.getenv("PORT", "8081"))
+PUBLIC_SEARCH_URL = os.getenv("PUBLIC_SEARCH_URL", "https://02njtne.cserverhost.cloud/search").strip().rstrip("/")
 CHANNEL_USERNAME = os.getenv("TELEGRAM_CHANNEL_USERNAME", "RippersArchiv").strip().lstrip("@")
 FORUM_CHAT_ID = os.getenv("FORUM_CHAT_ID", "-1004489497092").strip()
 TOPICS_CACHE_FILE = os.getenv("TOPICS_CACHE_FILE", "/data/topics_cache.json")
@@ -1490,7 +1492,13 @@ async def _on_cleanup(app: web.Application) -> None:
 
 
 async def handle_index(request: web.Request) -> web.Response:
-    return web.FileResponse(STATIC_DIR / "index.html")
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    page = page.replace("__PUBLIC_SEARCH_URL__", html.escape(PUBLIC_SEARCH_URL, quote=True))
+    return web.Response(text=page, content_type="text/html", charset="utf-8")
+
+
+async def handle_share_image(request: web.Request) -> web.FileResponse:
+    return web.FileResponse(STATIC_DIR / "share.png")
 
 
 async def handle_search(request: web.Request) -> web.Response:
@@ -1663,6 +1671,8 @@ def create_app() -> web.Application:
     app.router.add_get("/", handle_index)
     app.router.add_get("/search", handle_index)
     app.router.add_get("/search/", handle_index)
+    app.router.add_get("/share.png", handle_share_image)
+    app.router.add_get("/search/share.png", handle_share_image)
     app.router.add_get("/api/search", handle_search)
     app.router.add_get("/search/api/search", handle_search)
     app.router.add_get("/api/vods", handle_vod_search)

@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import json
 import os
@@ -28,6 +29,18 @@ def _load_topic_search(env_overrides: dict[str, str]):
 
 
 class TopicSearchTests(unittest.TestCase):
+    def test_share_preview_uses_public_url_and_serves_image(self) -> None:
+        mod = _load_topic_search({"PUBLIC_SEARCH_URL": "https://example.test/search"})
+        with mock.patch.object(mod.web, "Response", create=True, side_effect=lambda **kw: kw):
+            response = asyncio.run(mod.handle_index(None))
+        self.assertIn('content="https://example.test/search/share.png"', response["text"])
+        self.assertIn('name="twitter:card" content="summary_large_image"', response["text"])
+        self.assertNotIn('__PUBLIC_SEARCH_URL__', response["text"])
+        with mock.patch.object(mod.web, "FileResponse", create=True, side_effect=lambda path: path):
+            image = asyncio.run(mod.handle_share_image(None))
+        self.assertTrue(image.is_file())
+        self.assertEqual(image.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
     def test_reads_sqlite_readonly_and_falls_back_to_files(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vod_search_test_") as tmpdir:
             base = Path(tmpdir)

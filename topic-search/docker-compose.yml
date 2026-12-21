@@ -12,6 +12,7 @@ services:
       - "127.0.0.1:8081:8081"
     environment:
       - PORT=8081
+      - PUBLIC_SEARCH_URL=${PUBLIC_SEARCH_URL:-https://02njtne.cserverhost.cloud/search}
       - TELEGRAM_CHANNEL_USERNAME=${TELEGRAM_CHANNEL_USERNAME:-RippersArchiv}
       - FORUM_CHAT_ID=${FORUM_CHAT_ID:--1004489497092}
       - TOPICS_CACHE_FILE=/data/topics/topics_cache.json

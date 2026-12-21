@@ -222,6 +222,12 @@ docker compose up -d
   beim naechsten Start fortgesetzt (die n8n-Requests laufen ins Leere und werden
   beim naechsten Workflow-Lauf wiederholt).
 
+Die Vorschau beim Teilen der Suchseite verwendet `PUBLIC_SEARCH_URL` als öffentliche
+Adresse (Standard: `https://02njtne.cserverhost.cloud/search`). Bei einer anderen
+Domain oder einem anderen Pfad muss die Variable für `topic-search/docker-compose.yml`
+entsprechend gesetzt werden. Die Suchseite und `/share.png` darunter müssen für
+Messenger öffentlich erreichbar sein.
+
 ## Sicherheit
 
 - Das Repository enthaelt **keine** Secrets: `.env`, `*.session`,
