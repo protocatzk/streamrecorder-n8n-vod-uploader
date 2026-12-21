@@ -1289,6 +1289,133 @@ class SearchIndex:
             "results": out,
         }
 
+    def get_streamers(
+        self,
+        query: str = "",
+        *,
+        sort: str = "count",
+        date_mode: str = "recorded",
+        auto_refresh: bool = False,
+    ) -> dict[str, Any]:
+        if auto_refresh:
+            self.refresh_if_needed()
+        dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
+        q_raw = (query or "").strip().lower()
+        q_norm = normalize_key(q_raw)
+        sort_clean = (sort or "count").strip().lower()
+
+        buckets: dict[str, dict[str, Any]] = {}
+        represented_topic_ids: set[int] = set()
+
+        for v in self._all_vods:
+            s_key = v.get("streamer_key") or normalize_key(v.get("streamer") or "")
+            if not s_key:
+                continue
+            tid = int(v.get("topic_id") or 0)
+            b = buckets.get(s_key)
+            if b is None:
+                b = {
+                    "key": s_key,
+                    "name": v.get("topic_display_name") or v.get("topic_name") or v.get("streamer") or s_key,
+                    "topic_id": tid,
+                    "topic_url": v.get("topic_url") or "",
+                    "aliases": list(v.get("aliases") or []),
+                    "count": 0,
+                    "size_mb": 0.0,
+                    "multi_count": 0,
+                    "last_date": "",
+                    "platforms": set(),
+                }
+                buckets[s_key] = b
+            b["count"] += 1
+            b["size_mb"] += float(v.get("size_mb_num") or 0.0)
+            if int(v.get("parts") or 1) > 1:
+                b["multi_count"] += 1
+            d = _effective_date(v, dm_clean)
+            if d > b["last_date"]:
+                b["last_date"] = d
+            if v.get("platform"):
+                b["platforms"].add(str(v["platform"]).strip().lower())
+            if not b["topic_id"] and tid > 0:
+                b["topic_id"] = tid
+                b["topic_url"] = v.get("topic_url") or ""
+                if v.get("aliases"):
+                    b["aliases"] = list(v.get("aliases") or [])
+            if tid > 0:
+                represented_topic_ids.add(tid)
+
+        # Auch getrackte Topics ohne bisher indizierte VODs aufnehmen
+        for tid, topic in self._topics.items():
+            if tid in represented_topic_ids:
+                continue
+            t_key = normalize_key(topic["display_name"]) or f"topic{tid}"
+            if t_key in buckets:
+                if not buckets[t_key]["topic_id"]:
+                    buckets[t_key]["topic_id"] = tid
+                    buckets[t_key]["topic_url"] = topic["topic_url"]
+                continue
+            buckets[t_key] = {
+                "key": t_key,
+                "name": topic["display_name"],
+                "topic_id": tid,
+                "topic_url": topic["topic_url"],
+                "aliases": list(topic["aliases"]),
+                "count": 0,
+                "size_mb": 0.0,
+                "multi_count": 0,
+                "last_date": "",
+                "platforms": set(),
+            }
+
+        items: list[dict[str, Any]] = []
+        for b in buckets.values():
+            if q_raw:
+                haystack = " ".join(
+                    [
+                        b["name"],
+                        b["key"],
+                        " ".join(b["aliases"]),
+                        " ".join(b["platforms"]),
+                    ]
+                ).lower()
+                if q_raw not in haystack and (not q_norm or q_norm not in normalize_key(haystack)):
+                    continue
+            items.append({
+                "key": b["key"],
+                "name": b["name"],
+                "topic_id": b["topic_id"],
+                "topic_url": b["topic_url"],
+                "aliases": b["aliases"],
+                "count": b["count"],
+                "size_mb": round(b["size_mb"], 1),
+                "multi_count": b["multi_count"],
+                "last_date": b["last_date"],
+                "platforms": sorted(b["platforms"]),
+            })
+
+        if sort_clean == "name":
+            items.sort(key=lambda x: x["name"].lower())
+        elif sort_clean == "recent":
+            items.sort(key=lambda x: (x["last_date"] or "", x["count"], x["name"].lower()), reverse=True)
+        elif sort_clean == "size":
+            items.sort(key=lambda x: (x["size_mb"], x["count"], x["name"].lower()), reverse=True)
+        else:
+            sort_clean = "count"
+            items.sort(key=lambda x: (-x["count"], -(1 if x["topic_id"] > 0 else 0), x["name"].lower()))
+
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "source": self._source,
+            "query": (query or "").strip(),
+            "sort": sort_clean,
+            "date_mode": dm_clean,
+            "channel": f"@{CHANNEL_USERNAME}" if CHANNEL_USERNAME else FORUM_CHAT_ID,
+            "archive": self._archive_summary,
+            "total": len(items),
+            "count": len(items),
+            "results": items,
+        }
+
     def get_stats(self, date_mode: str = "recorded") -> dict[str, Any]:
         dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
         plat_stats: dict[str, dict[str, Any]] = {}
@@ -1616,6 +1743,13 @@ async def handle_stats(request: web.Request) -> web.Response:
     return web.json_response(INDEX.get_stats(date_mode=dm))
 
 
+async def handle_streamers(request: web.Request) -> web.Response:
+    q = request.query.get("q", "")
+    sort = request.query.get("sort", "count")
+    dm = request.query.get("date_mode", "recorded")
+    return web.json_response(INDEX.get_streamers(q, sort=sort, date_mode=dm))
+
+
 async def handle_unmapped(request: web.Request) -> web.Response:
     try:
         limit = max(1, min(500, int(request.query.get("limit", "100"))))
@@ -1683,6 +1817,8 @@ def create_app() -> web.Application:
     app.router.add_get("/search/api/export", handle_export)
     app.router.add_get("/api/stats", handle_stats)
     app.router.add_get("/search/api/stats", handle_stats)
+    app.router.add_get("/api/streamers", handle_streamers)
+    app.router.add_get("/search/api/streamers", handle_streamers)
     app.router.add_get("/api/unmapped", handle_unmapped)
     app.router.add_get("/search/api/unmapped", handle_unmapped)
     app.router.add_get("/feed/filter.xml", handle_filter_feed)

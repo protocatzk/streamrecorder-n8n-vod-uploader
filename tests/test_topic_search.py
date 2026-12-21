@@ -439,6 +439,81 @@ class TopicSearchTests(unittest.TestCase):
             mod.INDEX.refresh_if_needed()
             self.assertEqual(mod.INDEX.get_unmapped_report()["total_unmapped_vods"], 1)
 
+    def test_streamers_overview_includes_vod_and_empty_tracked_topics(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vod_streamers_") as tmpdir:
+            base = Path(tmpdir)
+            db_path = base / "state.db"
+            db = StateDB(str(db_path))
+            db.save_topics({"-10099": {"@Alice": 10, "@EmptyTracked": 30}})
+            db.set_topic_title("-10099", 10, "Alice Archiv")
+            db.append_vod_index({
+                "topic_id": 10,
+                "message_id": 101,
+                "message_ids": [101, 102],
+                "streamer": "@Alice",
+                "topic_name": "@Alice",
+                "title": "Stream 1",
+                "platform": "twitch",
+                "duration": "1:00:00",
+                "size_mb": 1200,
+                "recorded_at": "2026-11-10T20:00:00+00:00",
+                "finished_at": "2026-11-10T21:00:00+00:00",
+                "source": "streamrecorder",
+            })
+            db.append_vod_index({
+                "topic_id": 0,
+                "message_id": 201,
+                "message_ids": [201],
+                "streamer": "@Bob",
+                "topic_name": "@Bob",
+                "title": "Stream 2",
+                "platform": "youtube",
+                "duration": "30:00",
+                "size_mb": 400,
+                "recorded_at": "2026-12-01T12:00:00+00:00",
+                "finished_at": "2026-12-01T12:30:00+00:00",
+                "source": "rss",
+            })
+            db.close()
+
+            mod = _load_topic_search({
+                "FORUM_CHAT_ID": "-10099",
+                "STATE_DB_FILE": str(db_path),
+                "TOPICS_CACHE_FILE": str(base / "missing.json"),
+                "VOD_INDEX_FILE": str(base / "missing.jsonl"),
+                "JOBS_FILE": str(base / "missing.json"),
+            })
+            mod.INDEX.refresh_if_needed()
+
+            # Alle getrackten Streamer (inkl. Topic ohne VODs + ungemapptem VOD-Streamer)
+            all_s = mod.INDEX.get_streamers()
+            self.assertEqual(all_s["total"], 3)
+            self.assertEqual([s["name"] for s in all_s["results"]], ["Alice Archiv", "@Bob", "@EmptyTracked"])
+            alice = all_s["results"][0]
+            self.assertEqual(alice["topic_id"], 10)
+            self.assertEqual(alice["count"], 1)
+            self.assertEqual(alice["multi_count"], 1)
+            self.assertEqual(alice["platforms"], ["twitch"])
+            empty = all_s["results"][2]
+            self.assertEqual(empty["topic_id"], 30)
+            self.assertEqual(empty["count"], 0)
+
+            # Suchfilter & Sortierung
+            filtered = mod.INDEX.get_streamers("twitch")
+            self.assertEqual([s["name"] for s in filtered["results"]], ["Alice Archiv"])
+            recent = mod.INDEX.get_streamers(sort="recent")
+            self.assertEqual(recent["results"][0]["name"], "@Bob")
+            by_size = mod.INDEX.get_streamers(sort="size")
+            self.assertEqual(by_size["results"][0]["name"], "Alice Archiv")
+            by_name = mod.INDEX.get_streamers(sort="name")
+            self.assertEqual([s["name"] for s in by_name["results"]], ["@Bob", "@EmptyTracked", "Alice Archiv"])
+
+            # API-Endpoint Route ist registriert
+            with mock.patch.object(mod.web, "Response", create=True, side_effect=lambda **kw: kw):
+                page = asyncio.run(mod.handle_index(None))
+            self.assertIn('data-mode="streamers"', page["text"])
+            self.assertIn('/api/streamers', page["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -728,6 +728,33 @@
       color: var(--text-soft);
     }
 
+    /* Streamers Overview Grid (Spotlight-style cards) */
+    .streamers-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+    }
+    .streamer-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: linear-gradient(120deg, rgba(99, 102, 241, 0.14), var(--surface) 72%);
+      border: 1px solid rgba(99, 102, 241, 0.3);
+      border-radius: var(--radius);
+      padding: 11px 13px;
+      flex-wrap: wrap;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .streamer-card:hover {
+      border-color: rgba(99, 102, 241, 0.58);
+      background: linear-gradient(120deg, rgba(99, 102, 241, 0.2), var(--surface-2) 76%);
+    }
+    .streamer-card .spot-meta {
+      margin-top: 2px;
+      word-break: break-word;
+    }
+
     /* Topics View */
     .topics-list { display: flex; flex-direction: column; gap: 9px; }
     .topic-card {
@@ -875,6 +902,7 @@
       }
       .sidebar.open { display: flex; }
       .results-grid { grid-template-columns: 1fr; }
+      .streamers-grid { grid-template-columns: 1fr; }
       .stats-two { grid-template-columns: 1fr; }
       .vod-top { flex-direction: column; align-items: stretch; }
       .vod-actions { justify-content: flex-end; }
@@ -909,6 +937,7 @@
       <div class="mode-row">
         <div class="mode-tabs" id="modeTabs" role="tablist">
           <button type="button" class="mode-tab active" data-mode="all">Alle</button>
+          <button type="button" class="mode-tab" data-mode="streamers">Streamer</button>
           <button type="button" class="mode-tab" data-mode="topics">Topics</button>
           <button type="button" class="mode-tab" data-mode="recent">Neueste</button>
           <button type="button" class="mode-tab" data-mode="multi">Mehrteiler</button>
@@ -1009,6 +1038,14 @@
 
         <div class="toolbar">
           <div class="toolbar-left" id="resultCount">–</div>
+          <div class="toolbar-right" id="streamersToolbarControls" style="display:none;">
+            <select id="streamerSortSelect" class="select-sm" aria-label="Streamer sortieren">
+              <option value="count">VODs ↓</option>
+              <option value="recent">Zuletzt aktiv</option>
+              <option value="size">Volumen ↓</option>
+              <option value="name">Name A–Z</option>
+            </select>
+          </div>
           <div class="toolbar-right" id="vodToolbarControls">
             <a class="pill-btn" id="filterFeedLink" href="#" target="_blank" rel="noopener">RSS ↗</a>
             <a class="pill-btn" id="exportCsvLink" href="#">CSV ↓</a>
@@ -1047,6 +1084,7 @@
   <script>
     const basePrefix = window.location.pathname.startsWith('/search') ? '/search' : '';
     const vodsApi = `${basePrefix}/api/vods`;
+    const streamersApi = `${basePrefix}/api/streamers`;
     const topicsApi = `${basePrefix}/api/search`;
     const statsApi = `${basePrefix}/api/stats`;
     const unmappedApi = `${basePrefix}/api/unmapped`;
@@ -1083,6 +1121,7 @@
       size: 'all',
       multiOnly: false,
       sort: 'newest',
+      streamerSort: 'count',
       view: 'list',
       statsTab: 'overview',
       offset: 0,
@@ -1409,6 +1448,58 @@
           chips[Number(btn.dataset.rm)][1]();
           state.offset = 0;
           runQuery();
+        });
+      });
+    }
+
+    function renderStreamers(data) {
+      document.getElementById('histPanel').hidden = true;
+      renderSpotlight(null);
+      document.getElementById('pager').hidden = true;
+      renderKpis(data.archive, data.channel);
+      const rows = data.results || [];
+      document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(data.total ?? rows.length)}</strong> Streamer`;
+      const host = document.getElementById('resultsHost');
+      if (!rows.length) {
+        host.innerHTML = '<div class="empty">Keine Treffer</div>';
+        return;
+      }
+      host.innerHTML = '<div class="streamers-grid">' + rows.map(s => {
+        const cleanName = String(s.name || '?').replace(/^@/, '');
+        const initial = (cleanName.charAt(0) || '?').toUpperCase();
+        const meta = [`${fmtNum(s.count)} VODs`];
+        if (Number(s.size_mb || 0) > 0) meta.push(fmtSize(s.size_mb));
+        if (s.last_date) meta.push(s.last_date);
+        const plats = (s.platforms || []).map(p =>
+          `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(p)};"></span>${esc(p)}</span>`
+        ).join(' ');
+        const aliases = (s.aliases || []).slice(0, 3).map(a => `<span class="tag">${esc(a)}</span>`).join(' ');
+        return `
+          <article class="streamer-card">
+            <div class="spot-left">
+              <div class="spot-avatar">${esc(initial)}</div>
+              <div style="min-width:0;">
+                <div class="spot-name">${esc(s.name)}</div>
+                <div class="spot-meta">${esc(meta.filter(Boolean).join(' · '))}</div>
+                ${(plats || aliases) ? `<div class="vod-badges" style="margin-top:4px;margin-bottom:0;">${plats}${plats && aliases ? ' ' : ''}${aliases}</div>` : ''}
+              </div>
+            </div>
+            <div class="spot-actions">
+              <button type="button" class="pill-btn" data-streamer-filter="${esc(s.key)}">Filtern</button>
+              ${s.topic_id > 0 ? `<a class="pill-btn" href="${esc(basePrefix + '/feed/' + s.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>` : ''}
+              ${s.topic_id > 0 ? `<a class="btn-open" href="${esc(s.topic_url)}" target="_blank" rel="noopener">Topic →</a>` : ''}
+            </div>
+          </article>`;
+      }).join('') + '</div>';
+
+      host.querySelectorAll('[data-streamer-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.streamer = btn.dataset.streamerFilter;
+          state.topicId = '';
+          state.topicName = '';
+          state.q = '';
+          document.getElementById('qInput').value = '';
+          setMode('all', true);
         });
       });
     }
@@ -1745,10 +1836,11 @@
       state.mode = mode;
       state.offset = 0;
       state.kbIndex = -1;
-      const hideSidebar = mode === 'topics' || mode === 'stats';
+      const hideSidebar = mode === 'streamers' || mode === 'topics' || mode === 'stats';
       document.querySelectorAll('#modeTabs .mode-tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
       document.getElementById('workspace').classList.toggle('no-sidebar', hideSidebar);
       document.getElementById('vodToolbarControls').style.display = hideSidebar ? 'none' : 'flex';
+      document.getElementById('streamersToolbarControls').style.display = mode === 'streamers' ? 'flex' : 'none';
       if (trigger) runQuery();
     }
 
@@ -1761,7 +1853,9 @@
       syncUrl();
 
       let url = '';
-      if (state.mode === 'topics') {
+      if (state.mode === 'streamers') {
+        url = `${streamersApi}?q=${encodeURIComponent(state.q)}&sort=${encodeURIComponent(state.streamerSort)}&date_mode=${encodeURIComponent(state.dateMode)}`;
+      } else if (state.mode === 'topics') {
         url = `${topicsApi}?q=${encodeURIComponent(state.q)}&limit=60`;
       } else if (state.mode === 'stats') {
         if (state.statsTab === 'unmapped') url = `${unmappedApi}?limit=100`;
@@ -1777,7 +1871,8 @@
         const res = await fetch(url, { signal: activeController.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (state.mode === 'topics') renderTopics(data);
+        if (state.mode === 'streamers') renderStreamers(data);
+        else if (state.mode === 'topics') renderTopics(data);
         else if (state.mode === 'stats') {
           if (state.statsTab === 'unmapped') renderStatsUnmapped(data);
           else renderStatsOverview(data);
@@ -1819,6 +1914,10 @@
     document.getElementById('sortSelect').addEventListener('change', e => {
       state.sort = e.target.value;
       state.offset = 0;
+      runQuery();
+    });
+    document.getElementById('streamerSortSelect').addEventListener('change', e => {
+      state.streamerSort = e.target.value;
       runQuery();
     });
     document.getElementById('multiOnly').addEventListener('change', e => {
@@ -2007,7 +2106,7 @@
     syncChipGroup('#sizeChips', 'size', state.size);
 
     const initMode = params.get('mode') || 'all';
-    setMode(['all', 'topics', 'recent', 'multi', 'unmapped', 'stats'].includes(initMode) ? initMode : 'all', false);
+    setMode(['all', 'streamers', 'topics', 'recent', 'multi', 'unmapped', 'stats'].includes(initMode) ? initMode : 'all', false);
     runQuery();
   </script>
 </body>
