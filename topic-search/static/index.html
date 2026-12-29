@@ -42,7 +42,7 @@
     <section class="search-shell">
       <div class="search-wrap" id="searchWrap">
         <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 105.05 13.06l4.2 4.2a1 1 0 001.4-1.42l-4.18-4.2A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z"/></svg>
-        <input id="qInput" class="search-input" type="search" placeholder='Suchen… ("Phrase", -wort, streamer:, platform:, parts>1)' autocomplete="off" autofocus />
+        <input id="qInput" class="search-input" type="search" placeholder='VODs, Streamer oder Aliase suchen…' autocomplete="off" autofocus />
         <div class="search-right">
           <button id="clearBtn" class="clear-x" type="button" aria-label="Leeren">×</button>
           <button id="queryHelpBtn" class="help-btn" type="button" aria-label="Such-Operatoren anzeigen" title="Such-Operatoren &amp; Beispiele">?</button>
@@ -68,13 +68,9 @@
 
       <div class="mode-row">
         <div class="mode-tabs" id="modeTabs" role="tablist">
-          <button type="button" class="mode-tab active" data-mode="all">Alle</button>
+          <button type="button" class="mode-tab active" data-mode="all">VODs</button>
           <button type="button" class="mode-tab" data-mode="streamers">Streamer</button>
-          <button type="button" class="mode-tab" data-mode="topics">Topics</button>
-          <button type="button" class="mode-tab" data-mode="recent">Neueste</button>
-          <button type="button" class="mode-tab" data-mode="multi">Mehrteiler</button>
           <button type="button" class="mode-tab" data-mode="favorites">Merkliste<span class="tab-cnt" id="favTabCnt"></span></button>
-          <button type="button" class="mode-tab" data-mode="unmapped">Ohne Topic<span class="tab-cnt" id="unmappedTabCnt"></span></button>
           <button type="button" class="mode-tab" data-mode="stats">Statistik</button>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -126,6 +122,7 @@
           </div>
           <div class="chip-grid" id="dateQuickChips">
             <button type="button" class="f-chip active" data-range="all">Alle</button>
+            <button type="button" class="f-chip" data-range="1d">Heute</button>
             <button type="button" class="f-chip" data-range="7d">7T</button>
             <button type="button" class="f-chip" data-range="30d">30T</button>
             <button type="button" class="f-chip" data-range="90d">90T</button>
@@ -144,6 +141,10 @@
             <button type="button" class="f-chip" data-dur="med">30m–2h</button>
             <button type="button" class="f-chip" data-dur="long">&gt;2h</button>
           </div>
+          <div class="duration-range">
+            <input id="min_minutes" class="date-input" type="number" min="0" placeholder="Min. ab" aria-label="Mindestdauer in Minuten">
+            <input id="max_minutes" class="date-input" type="number" min="1" placeholder="Min. bis" aria-label="Höchstdauer in Minuten">
+          </div>
         </div>
 
         <div class="facet-group">
@@ -157,10 +158,20 @@
         </div>
 
         <div class="facet-group">
-          <label class="switch-row">
-            <span>Mehrteiler</span>
-            <input type="checkbox" id="multiOnly" />
-          </label>
+          <label class="facet-title" for="parts">Teile</label>
+          <select class="side-select" id="parts">
+            <option value="">Alle</option>
+            <option value="single">Einzelvideo</option>
+            <option value="multi">Mehrteiler</option>
+          </select>
+        </div>
+        <div class="facet-group">
+          <label class="facet-title" for="mapping">Topic</label>
+          <select class="side-select" id="mapping">
+            <option value="">Alle</option>
+            <option value="mapped">Mit Topic</option>
+            <option value="unmapped">Ohne Topic</option>
+          </select>
         </div>
       </aside>
 
@@ -186,6 +197,7 @@
             </select>
           </div>
           <div class="toolbar-right" id="vodToolbarControls">
+            <button type="button" class="pill-btn" id="saveFilterBtn">Filter merken</button>
             <button type="button" class="pill-btn" id="shareFilterBtn" title="Aktuelle Filter-URL kopieren">Teilen</button>
             <a class="pill-btn" id="filterFeedLink" href="#" target="_blank" rel="noopener">RSS ↗</a>
             <a class="pill-btn" id="exportCsvLink" href="#">CSV ↓</a>
@@ -213,6 +225,7 @@
         </div>
 
         <div class="active-chips" id="activeChips"></div>
+        <div id="savedLinks" hidden></div>
         <div id="resultsHost"></div>
 
         <div class="pager" id="pager" hidden>

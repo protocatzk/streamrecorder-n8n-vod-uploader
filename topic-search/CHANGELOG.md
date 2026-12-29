@@ -2,6 +2,13 @@
 
 Alle wesentlichen Änderungen an der öffentlichen VOD-Suchseite.
 
+## [2026-12-30] – Gemeinsame Streamer- und Topic-Suche
+
+- Vier Ansichten bündeln VODs, Streamer, Merkliste und Statistik. Alte Links für Topics, Neueste, Mehrteiler und Ohne Topic bleiben nutzbar.
+- Die Streamer-Karten zeigen auch leere Topics, Aliase, Gesamtdauer und Links zu Telegram und RSS. Die Suche schlägt Streamer, Aliase und einzelne VODs vor.
+- Teile, Topic-Zuordnung und Minutengrenzen gelten auch für Filter-RSS und CSV-/JSON-Exporte.
+- Die Merkliste speichert VODs, Streamer und benannte Filter lokal im Browser.
+
 ## [2026-12-29] – Suche, Merkliste, Teilen & Performance
 
 ### Neu

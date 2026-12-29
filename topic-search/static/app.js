@@ -1,7 +1,7 @@
 const basePrefix = window.location.pathname.startsWith('/search') ? '/search' : '';
 const vodsApi = `${basePrefix}/api/vods`;
 const streamersApi = `${basePrefix}/api/streamers`;
-const topicsApi = `${basePrefix}/api/search`;
+const filterFields = ['parts', 'mapping', 'min_minutes', 'max_minutes'].map(id => document.getElementById(id));
 const statsApi = `${basePrefix}/api/stats`;
 const unmappedApi = `${basePrefix}/api/unmapped`;
 const exportApi = `${basePrefix}/api/export`;
@@ -20,10 +20,11 @@ function loadFavorites() {
     const raw = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) || '{}');
     return {
       vods: (raw && typeof raw.vods === 'object' && raw.vods) ? raw.vods : {},
-      streamers: Array.isArray(raw?.streamers) ? raw.streamers : [],
+      streamers: Array.isArray(raw?.streamers) ? raw.streamers.filter(s => s?.key) : [],
+      filters: Array.isArray(raw?.filters) ? raw.filters : [],
     };
   } catch (_) {
-    return { vods: {}, streamers: [] };
+    return { vods: {}, streamers: [], filters: [] };
   }
 }
 
@@ -37,7 +38,7 @@ function saveFavorites() {
 }
 
 function updateFavBadge() {
-  const cnt = Object.keys(favorites.vods).length;
+  const cnt = Object.keys(favorites.vods).length + favorites.streamers.length + favorites.filters.length;
   const el = document.getElementById('favTabCnt');
   if (el) el.textContent = cnt > 0 ? `(${cnt})` : '';
 }
@@ -68,6 +69,7 @@ function toggleVodFavorite(vod) {
     message_id: vod.message_id,
     title: vod.title || 'VOD',
     streamer: vod.streamer || '',
+    aliases: vod.aliases || [],
     topic_display_name: vod.topic_display_name || vod.topic_name || '',
     topic_url: vod.topic_url || '',
     url: vod.url || '',
@@ -113,7 +115,6 @@ const state = {
   dateTo: '',
   dur: 'all',
   size: 'all',
-  multiOnly: false,
   sort: 'newest',
   streamerSort: 'count',
   view: 'list',
@@ -216,7 +217,7 @@ function activeFilterCount() {
   if (state.dateFrom || state.dateTo) n += 1;
   if (state.dur !== 'all') n += 1;
   if (state.size !== 'all') n += 1;
-  if (state.multiOnly) n += 1;
+  n += filterFields.filter(field => field.value).length;
   return n;
 }
 
@@ -241,7 +242,9 @@ function syncUrl() {
   setOrDel('to', state.dateTo);
   setOrDel('dur', state.dur !== 'all' ? state.dur : '');
   setOrDel('size', state.size !== 'all' ? state.size : '');
-  setOrDel('multi', state.multiOnly ? '1' : '');
+  url.searchParams.delete('multi');
+  filterFields.forEach(field => setOrDel(field.id, field.value));
+  setOrDel('streamer_sort', state.streamerSort === 'count' ? '' : state.streamerSort);
   setOrDel('sort', state.sort !== 'newest' ? state.sort : '');
   setOrDel('view', state.view !== 'list' ? state.view : '');
   window.history.replaceState({}, '', url);
@@ -266,10 +269,7 @@ function renderKpis(archive, channel) {
     parts.push(`<span>${archive.date_min.slice(0, 7)} – ${archive.date_max.slice(0, 7)}</span>`);
   }
   document.getElementById('archiveKpis').innerHTML = parts.join('');
-  const unCnt = document.getElementById('unmappedTabCnt');
-  if (unCnt) {
-    unCnt.textContent = archive.unmapped_count > 0 ? `(${fmtNum(archive.unmapped_count)})` : '';
-  }
+
 }
 
 function renderSourceCounts(sources) {
@@ -284,7 +284,7 @@ function renderSourceCounts(sources) {
 function currentFilterParams() {
   const params = new URLSearchParams();
   if (state.q) params.set('q', state.q);
-  if (['all', 'recent', 'multi', 'unmapped'].includes(state.mode)) params.set('mode', state.mode);
+  params.set('mode', 'all');
   if (state.platforms.size) params.set('platform', Array.from(state.platforms).join(','));
   if (state.streamer) params.set('streamer', state.streamer);
   if (state.topicId) params.set('topic_id', state.topicId);
@@ -295,7 +295,7 @@ function currentFilterParams() {
   if (state.dateTo) params.set('to', state.dateTo);
   if (state.dur !== 'all') params.set('dur', state.dur);
   if (state.size !== 'all') params.set('size', state.size);
-  if (state.multiOnly) params.set('multi', '1');
+  filterFields.forEach(field => { if (field.value) params.set(field.id, field.value); });
   if (state.sort) params.set('sort', state.sort);
   return params;
 }
@@ -352,9 +352,7 @@ function renderStreamerOptions(streamers) {
   }
   const q = streamerFilterText.trim().toLowerCase();
   const filtered = q
-    ? cachedStreamers.filter(s =>
-        String(s.name || '').toLowerCase().includes(q) || String(s.key || '').toLowerCase().includes(q)
-      )
+    ? cachedStreamers.filter(s => matchesName(q, [s.name, s.key, ...(s.aliases || [])]))
     : cachedStreamers;
   const sig = filtered.map(s => `${s.key}:${s.count}`).join(',') + '|' + q;
   const sel = document.getElementById('streamerSelect');
@@ -369,7 +367,7 @@ function renderStreamerOptions(streamers) {
 
 function renderHistogram(months) {
   const panel = document.getElementById('histPanel');
-  if (!Array.isArray(months) || !months.length || state.mode === 'topics') {
+  if (!Array.isArray(months) || !months.length) {
     panel.hidden = true;
     return;
   }
@@ -399,7 +397,7 @@ function renderHistogram(months) {
 
 function renderSpotlight(spot) {
   const box = document.getElementById('spotlight');
-  if (!spot || state.mode === 'topics') {
+  if (!spot) {
     box.classList.remove('show');
     box.innerHTML = '';
     return;
@@ -420,7 +418,7 @@ function renderSpotlight(spot) {
     <div class="spot-actions">
       <button type="button" class="pill-btn" data-spot-filter="${esc(spot.key)}">Filtern</button>
       ${spot.topic_id > 0 ? `<a class="pill-btn" href="${esc(basePrefix + '/feed/' + spot.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>` : ''}
-      ${spot.topic_id > 0 ? `<a class="btn-open" href="${esc(spot.topic_url)}" target="_blank" rel="noopener">Topic →</a>` : ''}
+      ${spot.topic_id > 0 ? `<a class="btn-open" href="${esc(spot.topic_url)}" target="_blank" rel="noopener">Telegram ↗</a>` : ''}
     </div>
   `;
   box.querySelector('[data-spot-filter]')?.addEventListener('click', e => {
@@ -445,9 +443,14 @@ function renderActiveChips() {
     document.getElementById('dateTo').value = '';
     syncChipGroup('#dateQuickChips', 'range', 'all');
   }]);
-  if (state.dur !== 'all') chips.push([`Dauer: ${state.dur}`, () => { state.dur = 'all'; syncChipGroup('#durChips', 'dur', 'all'); }]);
-  if (state.size !== 'all') chips.push([`Größe: ${state.size}`, () => { state.size = 'all'; syncChipGroup('#sizeChips', 'size', 'all'); }]);
-  if (state.multiOnly) chips.push(['Mehrteiler', () => { state.multiOnly = false; document.getElementById('multiOnly').checked = false; }]);
+  if (state.dur !== 'all') chips.push([`Dauer: ${document.querySelector('#durChips .active')?.textContent || state.dur}`, () => { state.dur = 'all'; syncChipGroup('#durChips', 'dur', 'all'); }]);
+  if (state.size !== 'all') chips.push([`Größe: ${document.querySelector('#sizeChips .active')?.textContent || state.size}`, () => { state.size = 'all'; syncChipGroup('#sizeChips', 'size', 'all'); }]);
+  for (const field of filterFields) {
+    if (!field.value) continue;
+    const label = field.selectedOptions ? field.selectedOptions[0].textContent
+      : (field.id === 'min_minutes' ? 'Ab ' : 'Bis ') + field.value + ' min';
+    chips.push([label, () => { field.value = ''; }]);
+  }
 
   const host = document.getElementById('activeChips');
   host.innerHTML = chips.map((c, i) => `<span class="active-chip">${esc(c[0])}<button type="button" data-rm="${i}">×</button></span>`).join('');
@@ -458,6 +461,10 @@ function renderActiveChips() {
       runQuery();
     });
   });
+}
+
+function savedStreamerIndex(s) {
+  return favorites.streamers.findIndex(f => s.topic_id ? f.topic_id === s.topic_id : !f.topic_id && f.key === s.key);
 }
 
 function renderStreamers(data) {
@@ -472,101 +479,50 @@ function renderStreamers(data) {
     host.innerHTML = '<div class="empty">Keine Treffer</div>';
     return;
   }
-  host.innerHTML = '<div class="streamers-grid">' + rows.map(s => {
+  host.innerHTML = '<div class="streamers-grid">' + rows.map((s, index) => {
     const cleanName = String(s.name || '?').replace(/^@/, '');
     const initial = (cleanName.charAt(0) || '?').toUpperCase();
+    const saved = savedStreamerIndex(s) >= 0;
     const meta = [`${fmtNum(s.count)} VODs`];
+    if (s.duration_sec) meta.push(fmtDurAvg(s.duration_sec));
     if (Number(s.size_mb || 0) > 0) meta.push(fmtSize(s.size_mb));
-    if (s.last_date) meta.push(s.last_date);
+    if (s.last_date) meta.push((data.date_mode === 'uploaded' ? 'Upload ' : 'Aufnahme ') + s.last_date);
+    if (!s.topic_id) meta.push('Ohne Topic');
     const plats = (s.platforms || []).map(p =>
       `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(p)};"></span>${esc(p)}</span>`
     ).join(' ');
-    const aliases = (s.aliases || []).slice(0, 3).map(a => `<span class="tag">${esc(a)}</span>`).join(' ');
+    const aliases = (s.aliases || []).map(a => `<span class="tag">${esc(a)}</span>`).join(' ');
     return `
       <article class="streamer-card">
         <div class="spot-left">
           <div class="spot-avatar">${esc(initial)}</div>
           <div style="min-width:0;">
-            <div class="spot-name">${esc(s.name)}</div>
+            <div class="spot-name">${highlight(s.name, state.q)}</div>
             <div class="spot-meta">${esc(meta.filter(Boolean).join(' · '))}</div>
             ${(plats || aliases) ? `<div class="vod-badges" style="margin-top:4px;margin-bottom:0;">${plats}${plats && aliases ? ' ' : ''}${aliases}</div>` : ''}
           </div>
         </div>
         <div class="spot-actions">
-          <button type="button" class="pill-btn" data-streamer-filter="${esc(s.key)}">Filtern</button>
+          <button type="button" class="btn-fav ${saved ? 'is-fav' : ''}" data-save-streamer="${index}" aria-pressed="${saved}" aria-label="Streamer merken">${saved ? '★' : '☆'}</button>
+          ${s.count ? `<button type="button" class="pill-btn" data-streamer-filter="${index}">VODs anzeigen</button>` : ''}
           ${s.topic_id > 0 ? `<a class="pill-btn" href="${esc(basePrefix + '/feed/' + s.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>` : ''}
-          ${s.topic_id > 0 ? `<a class="btn-open" href="${esc(s.topic_url)}" target="_blank" rel="noopener">Topic →</a>` : ''}
+          ${s.topic_id > 0 ? `<a class="btn-open" href="${esc(s.topic_url)}" target="_blank" rel="noopener">Telegram ↗</a>` : ''}
         </div>
       </article>`;
   }).join('') + '</div>';
 
-  host.querySelectorAll('[data-streamer-filter]').forEach(btn => {
+  host.querySelectorAll('[data-save-streamer]').forEach(btn => {
     btn.addEventListener('click', () => {
-      state.streamer = btn.dataset.streamerFilter;
-      state.topicId = '';
-      state.topicName = '';
-      state.q = '';
-      document.getElementById('qInput').value = '';
-      setMode('all', true);
+      const { key, name, topic_id, aliases } = rows[Number(btn.dataset.saveStreamer)];
+      const index = savedStreamerIndex({key, topic_id});
+      if (index >= 0) favorites.streamers.splice(index, 1);
+      else favorites.streamers.push({key, name, topic_id, aliases});
+      saveFavorites();
+      renderStreamers(data);
     });
   });
-}
-
-function renderTopics(data) {
-  document.getElementById('histPanel').hidden = true;
-  renderSpotlight(null);
-  document.getElementById('pager').hidden = true;
-  document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(data.count)}</strong> Topics`;
-  renderKpis(null, data.channel);
-  renderPlatformFacets(data.platforms?.map ? [] : []);
-  const host = document.getElementById('resultsHost');
-  if (!data.results.length) {
-    host.innerHTML = '<div class="empty">Keine Treffer</div>';
-    return;
-  }
-  host.innerHTML = '<div class="topics-list">' + data.results.map(t => {
-    const clean = String(t.display_name || '?').replace(/^@/, '');
-    const initial = (clean.charAt(0) || '?').toUpperCase();
-    const aliases = (t.aliases || []).map(a => `<span class="tag">${esc(a)}</span>`).join('');
-    const vods = (t.vods || []).map(v => `
-      <a class="topic-vod-row" href="${esc(v.url)}" target="_blank" rel="noopener">
-        <div style="min-width:0;">
-          <div style="font-size:12.5px;font-weight:500;">${esc(v.title)}</div>
-          <div class="facet-count">${esc([v.date_ymd || '', v.platform || '', v.duration || '', fmtSize(v.size_mb)].filter(Boolean).join(' · '))}</div>
-        </div>
-        <span style="color:var(--accent-text);font-weight:600;font-size:11.5px;white-space:nowrap;">↗</span>
-      </a>`).join('');
-    return `
-      <article class="topic-card">
-        <div class="topic-top">
-          <div class="topic-meta">
-            <div class="spot-avatar">${esc(initial)}</div>
-            <div style="min-width:0;">
-              <div class="spot-name">${esc(t.display_name)}</div>
-              ${aliases ? `<div class="vod-badges" style="margin-top:3px;margin-bottom:0;">${aliases}</div>` : ''}
-            </div>
-          </div>
-          <div class="spot-actions">
-            <button type="button" class="pill-btn" data-topic-vods="${esc(t.topic_id)}" data-topic-name="${esc(t.display_name)}">Im Topic suchen</button>
-            <a class="pill-btn" href="${esc(basePrefix + '/feed/' + t.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>
-            <a class="btn-open" href="${esc(t.topic_url)}" target="_blank" rel="noopener">Topic →</a>
-          </div>
-        </div>
-        ${vods ? `<div class="topic-vods">${vods}</div>` : ''}
-      </article>`;
-  }).join('') + '</div>';
-
-  host.querySelectorAll('[data-topic-vods]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.topicId = btn.dataset.topicVods;
-      state.topicName = btn.dataset.topicName;
-      state.streamer = '';
-      state.q = '';
-      document.getElementById('qInput').value = '';
-      document.getElementById('streamerSelect').value = '';
-      setMode('all', true);
-      document.getElementById('qInput').focus();
-    });
+  host.querySelectorAll('[data-streamer-filter]').forEach(btn => {
+    btn.addEventListener('click', () => openStreamer(rows[Number(btn.dataset.streamerFilter)]));
   });
 }
 
@@ -735,6 +691,57 @@ function renderPager(total, shownCount, hasMore) {
   });
 }
 
+document.getElementById('saveFilterBtn').addEventListener('click', () => {
+  const params = currentFilterParams().toString();
+  if (favorites.filters.some(f => f.params === params)) return showSearchToast('Filter bereits gemerkt.');
+  const name = window.prompt('Name für den Filter', state.q || state.topicName || state.streamer || 'Meine Suche');
+  if (!name?.trim()) return;
+  favorites.filters.push({name: name.trim(), params});
+  saveFavorites();
+  showSearchToast('Filter in der Merkliste gespeichert.');
+});
+
+function matchesName(query, names) {
+  const key = normKey(query);
+  return names.some(name => String(name || '').toLowerCase().includes(query) ||
+    (key && normKey(name).includes(key)));
+}
+
+function renderSavedLinks(q) {
+  const host = document.getElementById('savedLinks');
+  host.replaceChildren();
+  for (const [label, entries] of [['Streamer', favorites.streamers], ['Filter', favorites.filters]]) {
+    const group = document.createElement('div');
+    group.className = 'active-chips';
+    entries.forEach((entry, index) => {
+      if (!matchesName(q, [entry.name, ...(entry.aliases || [])])) return;
+      const chip = document.createElement('span');
+      chip.className = 'active-chip';
+      const link = document.createElement('a');
+      const params = entry.params || new URLSearchParams(entry.topic_id
+        ? {topic_id: entry.topic_id} : {streamer: entry.key, mapping: 'unmapped'});
+      link.href = '?' + params;
+      link.textContent = entry.name;
+      const remove = document.createElement('button');
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', entry.name + ' entfernen');
+      remove.onclick = () => {
+        entries.splice(index, 1);
+        saveFavorites();
+        renderFavoritesMode();
+      };
+      chip.append(link, remove);
+      group.append(chip);
+    });
+    if (group.childElementCount) {
+      const title = document.createElement('h3');
+      title.className = 'facet-title';
+      title.textContent = label;
+      host.append(title, group);
+    }
+  }
+}
+
 function renderFavoritesMode() {
   document.getElementById('histPanel').hidden = true;
   renderSpotlight(null);
@@ -742,62 +749,13 @@ function renderFavoritesMode() {
   const q = state.q.trim().toLowerCase();
   const items = Object.values(favorites.vods)
     .sort((a, b) => Number(b.saved_at || 0) - Number(a.saved_at || 0))
-    .filter(v => {
-      if (!q) return true;
-      return `${v.title} ${v.streamer} ${v.topic_display_name} ${v.platform}`.toLowerCase().includes(q);
-    });
+    .filter(v => matchesName(q, [v.title, v.streamer, v.topic_display_name, v.platform, ...(v.aliases || [])]));
+  renderSavedLinks(q);
   document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(items.length)}</strong> gemerkte VODs`;
   const host = document.getElementById('resultsHost');
-  if (!items.length) {
-    host.innerHTML = '<div class="empty">Noch keine VODs in der Merkliste – klicke auf ★ an einem VOD.</div>';
-    return;
-  }
-  const vodMap = new Map(items.map(v => [`${v.topic_id}:${v.message_id}`, v]));
-  host.innerHTML = '<div class="results-list">' + items.map(v => {
-    const key = `${v.topic_id}:${v.message_id}`;
-    return `
-      <article class="vod-card">
-        <div class="vod-top">
-          <div class="vod-info">
-            <div class="vod-badges">
-              ${v.platform ? `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(v.platform)};"></span>${esc(v.platform)}</span>` : ''}
-              ${streamerAndTopicTags(v, state.q)}
-              ${srcTag(v.source)}
-              ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}
-            </div>
-            <div class="vod-title">${highlight(v.title, state.q)}</div>
-            <div class="vod-meta">
-              <span>Aufnahme: ${esc(v.date_rec || '–')}</span>
-              ${v.duration && v.duration !== 'N/A' ? `<span>·</span><span>${esc(v.duration)}</span>` : ''}
-              ${v.size_mb ? `<span>·</span><span>${esc(fmtSize(v.size_mb))}</span>` : ''}
-            </div>
-          </div>
-          <div class="vod-actions">
-            <button type="button" class="btn-fav is-fav" data-fav-key="${esc(key)}" title="Aus Merkliste entfernen">★</button>
-            <button type="button" class="btn-icon" data-copy-url="${esc(v.url)}" title="Link kopieren">🔗</button>
-            <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">Öffnen →</a>
-          </div>
-        </div>
-      </article>`;
-  }).join('') + '</div>';
-
-  host.querySelectorAll('[data-fav-key]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const v = vodMap.get(btn.dataset.favKey);
-      if (v) {
-        toggleVodFavorite(v);
-        renderFavoritesMode();
-      }
-    });
-  });
-  host.querySelectorAll('[data-copy-url]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(btn.dataset.copyUrl);
-        showSearchToast('Telegram-Link kopiert.');
-      } catch (_) {}
-    });
-  });
+  if (items.length) renderVodList(items);
+  else host.innerHTML = q ? '<div class="empty">Keine gemerkten VODs gefunden.</div>'
+    : '<div class="empty">Mit ☆ kannst du VODs und Streamer merken.</div>';
 }
 
 function renderVods(data) {
@@ -823,7 +781,6 @@ function renderVods(data) {
 
   const host = document.getElementById('resultsHost');
   const q = state.q;
-  const vodMap = new Map(rows.map(v => [`${v.topic_id}:${v.message_id}`, v]));
 
   if (state.view === 'table') {
     host.innerHTML = `
@@ -870,6 +827,13 @@ function renderVods(data) {
     return;
   }
 
+  renderVodList(rows);
+}
+
+function renderVodList(rows) {
+  const host = document.getElementById('resultsHost');
+  const q = state.q;
+  const vodMap = new Map(rows.map(v => [`${v.topic_id}:${v.message_id}`, v]));
   host.innerHTML = '<div class="results-list">' + rows.map(v => {
     const key = `${v.topic_id}:${v.message_id}`;
     const isOpen = state.openDetails.has(key);
@@ -897,7 +861,7 @@ function renderVods(data) {
             </div>
           </div>
           <div class="vod-actions">
-            <button type="button" class="btn-fav ${favorites.vods[key] ? 'is-fav' : ''}" data-fav-key="${esc(key)}" title="In Merkliste speichern">${favorites.vods[key] ? '★' : '☆'}</button>
+            <button type="button" class="btn-fav ${favorites.vods[key] ? 'is-fav' : ''}" data-fav-key="${esc(key)}" title="${favorites.vods[key] ? 'Aus Merkliste entfernen' : 'In Merkliste speichern'}">${favorites.vods[key] ? '★' : '☆'}</button>
             <button type="button" class="btn-icon" data-copy-url="${esc(v.url)}" title="Link kopieren">🔗</button>
             <button type="button" class="btn-icon" data-toggle="${esc(key)}" title="Details">${isOpen ? '−' : '+'}</button>
             <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">Öffnen →</a>
@@ -923,7 +887,7 @@ function renderVods(data) {
       const k = btn.dataset.toggle;
       if (state.openDetails.has(k)) state.openDetails.delete(k);
       else state.openDetails.add(k);
-      renderVods(data);
+      renderVodList(rows);
     });
   });
 
@@ -932,7 +896,9 @@ function renderVods(data) {
       const v = vodMap.get(btn.dataset.favKey);
       if (!v) return;
       const nowFav = toggleVodFavorite(v);
+      if (state.mode === 'favorites') return renderFavoritesMode();
       btn.classList.toggle('is-fav', nowFav);
+      btn.title = nowFav ? 'Aus Merkliste entfernen' : 'In Merkliste speichern';
       btn.textContent = nowFav ? '★' : '☆';
     });
   });
@@ -948,10 +914,20 @@ function renderVods(data) {
 }
 
 function setMode(mode, trigger = true) {
+  hideAutocomplete();
+  closeSidebarDrawer();
   state.mode = mode;
+  document.getElementById('savedLinks').hidden = mode !== 'favorites';
+  document.getElementById('mobileFilterBtn').hidden = mode !== 'all';
+  document.getElementById('activeChips').hidden = mode !== 'all';
+  document.getElementById('searchWrap').hidden = mode === 'stats';
+  document.getElementById('qInput').placeholder = ({
+    streamers: 'Streamer, Aliase oder Topic-ID suchen…',
+    favorites: 'Merkliste durchsuchen…',
+  })[mode] || 'VODs, Streamer oder Aliase suchen…';
   state.offset = 0;
   state.kbIndex = -1;
-  const hideSidebar = mode === 'streamers' || mode === 'topics' || mode === 'stats' || mode === 'favorites';
+  const hideSidebar = mode === 'streamers' || mode === 'stats' || mode === 'favorites';
   document.querySelectorAll('#modeTabs .mode-tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   document.getElementById('workspace').classList.toggle('no-sidebar', hideSidebar);
   document.getElementById('vodToolbarControls').style.display = hideSidebar ? 'none' : 'flex';
@@ -961,13 +937,16 @@ function setMode(mode, trigger = true) {
 
 function renderSkeleton() {
   const host = document.getElementById('resultsHost');
-  if (!host || host.querySelector('.vod-card, .topic-card, .streamer-card, table')) return;
+  if (!host || host.querySelector('.vod-card, .streamer-card, table')) return;
   host.innerHTML = '<div class="skeleton-list">' + '<div class="skeleton-card"></div>'.repeat(5) + '</div>';
 }
 
 async function runQuery() {
+  clearTimeout(timer);
   if (activeController) activeController.abort();
   activeController = new AbortController();
+  const { signal } = activeController;
+  const query = state.q;
   document.getElementById('clearBtn').classList.toggle('show', state.q.length > 0);
   updateMobileFilterBtn();
   renderActiveChips();
@@ -983,8 +962,6 @@ async function runQuery() {
   let url = '';
   if (state.mode === 'streamers') {
     url = `${streamersApi}?q=${encodeURIComponent(state.q)}&sort=${encodeURIComponent(state.streamerSort)}&date_mode=${encodeURIComponent(state.dateMode)}`;
-  } else if (state.mode === 'topics') {
-    url = `${topicsApi}?q=${encodeURIComponent(state.q)}&limit=60`;
   } else if (state.mode === 'stats') {
     if (state.statsTab === 'unmapped') url = `${unmappedApi}?limit=100`;
     else url = `${statsApi}?date_mode=${encodeURIComponent(state.dateMode)}`;
@@ -996,16 +973,17 @@ async function runQuery() {
   }
 
   try {
-    const res = await fetch(url, { signal: activeController.signal });
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    if (signal.aborted || query !== state.q) return;
+    void suggest(query, data, signal);
     if (state.mode === 'streamers') renderStreamers(data);
-    else if (state.mode === 'topics') renderTopics(data);
     else if (state.mode === 'stats') {
       if (state.statsTab === 'unmapped') renderStatsUnmapped(data);
       else renderStatsOverview(data);
     } else {
-      state.topicName = data.topic_name || '';
+      state.topicName = data.topic_name || state.topicId;
       renderActiveChips();
       renderVods(data);
     }
@@ -1018,6 +996,7 @@ async function runQuery() {
 function shiftDaysIso(days) {
   const d = new Date();
   d.setDate(d.getDate() - days);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 10);
 }
 
@@ -1037,45 +1016,72 @@ function hideAutocomplete() {
   acIndex = -1;
 }
 
-function renderAutocomplete(query) {
-  const dd = document.getElementById('acDropdown');
-  if (!dd) return;
-  const q = String(query || '').trim().toLowerCase();
-  if (q.length < 2 || q.includes(':')) {
-    hideAutocomplete();
-    return;
+function openStreamer(s) {
+  state.topicId = s.topic_id ? String(s.topic_id) : '';
+  state.topicName = s.topic_id ? s.name : '';
+  state.streamer = s.topic_id ? '' : s.key;
+  document.getElementById('mapping').value = s.topic_id ? '' : 'unmapped';
+  state.q = '';
+  document.getElementById('qInput').value = '';
+  setMode('all');
+}
+
+function chooseSuggestion(item) {
+  hideAutocomplete();
+  if (item.vod) window.open(item.vod.url, '_blank', 'noopener');
+  else if (item.streamer) {
+    if (item.streamer.count) openStreamer(item.streamer);
+    else window.open(item.streamer.topic_url, '_blank', 'noopener');
+  } else setMode('all');
+}
+
+async function suggest(query, data, signal) {
+  const input = document.getElementById('qInput');
+  if (input !== document.activeElement || query.length < 2 || query.includes(':') || state.mode === 'stats') return;
+  const directory = state.mode === 'streamers';
+  const url = directory ? vodsApi + '?' + currentFilterParams() + '&limit=3'
+    : streamersApi + '?q=' + encodeURIComponent(query);
+  let extra = [];
+  try {
+    const response = await fetch(url, { signal });
+    if (response.ok) extra = (await response.json()).results || [];
+  } catch {
+    // The main results remain usable if the complementary lookup fails.
   }
-  const matches = cachedStreamers
-    .filter(s => String(s.name || '').toLowerCase().includes(q) || String(s.key || '').toLowerCase().includes(q))
-    .slice(0, 7);
-  if (!matches.length) {
-    hideAutocomplete();
-    return;
+  if (signal.aborted || input !== document.activeElement || query !== state.q) return;
+  const streamers = directory ? data.results : extra;
+  const vods = directory ? extra : data.results;
+  const key = normKey(query);
+  const names = [], aliases = [];
+  for (const s of streamers) {
+    const alias = key && !normKey(s.name).includes(key) && s.aliases.find(a => normKey(a).includes(key));
+    const group = alias ? aliases : names;
+    if (group.length < 3) group.push({
+      streamer: s, kind: alias ? 'Alias' : 'Streamer',
+      name: alias ? alias + ' → ' + s.name : s.name,
+      meta: s.count ? fmtNum(s.count) + ' VODs' : 'Telegram ↗',
+    });
   }
-  acItems = matches;
+  acItems = [...names, ...aliases, ...vods.slice(0, 3).map(vod => ({
+    vod, kind: 'VOD', name: vod.title, meta: 'Telegram ↗',
+  }))];
+  if (!acItems.length) return hideAutocomplete();
+  acItems.push({kind: 'Suche', name: 'Alle VOD-Treffer anzeigen', meta: '→'});
   acIndex = -1;
+  const dd = document.getElementById('acDropdown');
   dd.hidden = false;
-  dd.innerHTML = matches.map((s, idx) => `
+  dd.innerHTML = acItems.map((item, idx) => `
     <button type="button" class="ac-item" data-ac-idx="${idx}" role="option">
       <span class="ac-item-left">
-        <span class="ac-kind">Streamer</span>
-        <span>${highlight(s.name, query)}</span>
+        <span class="ac-kind">${item.kind}</span>
+        <span>${highlight(item.name, query)}</span>
       </span>
-      <span class="ac-meta">${fmtNum(s.count)} VODs</span>
+      <span class="ac-meta">${esc(item.meta)}</span>
     </button>
   `).join('');
   dd.querySelectorAll('[data-ac-idx]').forEach(btn => {
-    btn.addEventListener('mousedown', e => {
-      e.preventDefault();
-      const item = acItems[Number(btn.dataset.acIdx)];
-      if (!item) return;
-      state.streamer = item.key;
-      state.q = '';
-      document.getElementById('qInput').value = '';
-      state.offset = 0;
-      hideAutocomplete();
-      setMode('all', true);
-    });
+    btn.addEventListener('mousedown', e => e.preventDefault());
+    btn.addEventListener('click', () => chooseSuggestion(acItems[Number(btn.dataset.acIdx)]));
   });
 }
 
@@ -1083,7 +1089,7 @@ function renderAutocomplete(query) {
 document.getElementById('qInput').addEventListener('input', e => {
   state.q = e.target.value.trim();
   state.offset = 0;
-  renderAutocomplete(e.target.value);
+  hideAutocomplete();
   clearTimeout(timer);
   timer = setTimeout(runQuery, 160);
 });
@@ -1100,15 +1106,9 @@ document.getElementById('qInput').addEventListener('keydown', e => {
     dd.querySelectorAll('.ac-item').forEach((el, i) => el.classList.toggle('active', i === acIndex));
   } else if (e.key === 'Enter' && acIndex >= 0) {
     e.preventDefault();
-    const item = acItems[acIndex];
-    if (item) {
-      state.streamer = item.key;
-      state.q = '';
-      document.getElementById('qInput').value = '';
-      state.offset = 0;
-      hideAutocomplete();
-      setMode('all', true);
-    }
+    chooseSuggestion(acItems[acIndex]);
+  } else if (e.key === 'Escape' || e.key === 'Enter') {
+    hideAutocomplete();
   }
 });
 document.getElementById('qInput').addEventListener('blur', () => {
@@ -1172,6 +1172,8 @@ document.getElementById('clearBtn').addEventListener('click', () => {
 });
 document.getElementById('streamerSelect').addEventListener('change', e => {
   state.streamer = e.target.value;
+  state.topicId = '';
+  state.topicName = '';
   state.offset = 0;
   runQuery();
 });
@@ -1184,12 +1186,21 @@ document.getElementById('streamerSortSelect').addEventListener('change', e => {
   state.streamerSort = e.target.value;
   runQuery();
 });
-document.getElementById('multiOnly').addEventListener('change', e => {
-  state.multiOnly = e.target.checked;
+filterFields.forEach(field => field.addEventListener('change', () => {
+  if (field.type === 'number') {
+    if (!field.validity.valid) field.value = '';
+    state.dur = 'all';
+    syncChipGroup('#durChips', 'dur', 'all');
+  }
+  if (field.id === 'mapping' && field.value === 'unmapped') {
+    state.topicId = '';
+    state.topicName = '';
+  }
   state.offset = 0;
   runQuery();
-});
+}));
 document.getElementById('dateFrom').addEventListener('change', e => {
+  syncChipGroup('#dateQuickChips', 'range', '');
   state.dateFrom = e.target.value;
   state.month = '';
   state.offset = 0;
@@ -1197,6 +1208,7 @@ document.getElementById('dateFrom').addEventListener('change', e => {
   runQuery();
 });
 document.getElementById('dateTo').addEventListener('change', e => {
+  syncChipGroup('#dateQuickChips', 'range', '');
   state.dateTo = e.target.value;
   state.month = '';
   state.offset = 0;
@@ -1246,9 +1258,7 @@ document.querySelectorAll('#dateQuickChips .f-chip').forEach(btn => {
     syncChipGroup('#dateQuickChips', 'range', r);
     state.month = '';
     if (r === 'all') { state.dateFrom = ''; state.dateTo = ''; }
-    if (r === '7d') { state.dateFrom = shiftDaysIso(7); state.dateTo = shiftDaysIso(0); }
-    if (r === '30d') { state.dateFrom = shiftDaysIso(30); state.dateTo = shiftDaysIso(0); }
-    if (r === '90d') { state.dateFrom = shiftDaysIso(90); state.dateTo = shiftDaysIso(0); }
+    else { state.dateFrom = shiftDaysIso(parseInt(r, 10) - 1); state.dateTo = shiftDaysIso(0); }
     document.getElementById('dateFrom').value = state.dateFrom;
     document.getElementById('dateTo').value = state.dateTo;
     state.offset = 0;
@@ -1257,6 +1267,8 @@ document.querySelectorAll('#dateQuickChips .f-chip').forEach(btn => {
 });
 document.querySelectorAll('#durChips .f-chip').forEach(btn => {
   btn.addEventListener('click', () => {
+    document.getElementById('min_minutes').value = '';
+    document.getElementById('max_minutes').value = '';
     state.dur = btn.dataset.dur;
     state.offset = 0;
     syncChipGroup('#durChips', 'dur', state.dur);
@@ -1282,13 +1294,13 @@ document.querySelectorAll('.view-btn').forEach(btn => {
 document.getElementById('resetAllBtn').addEventListener('click', () => {
   state.q = ''; state.platforms.clear(); state.streamer = ''; state.topicId = ''; state.topicName = ''; state.source = 'all';
   state.dateMode = 'recorded'; state.month = ''; state.dateFrom = ''; state.dateTo = '';
-  state.dur = 'all'; state.size = 'all'; state.multiOnly = false; state.offset = 0;
+  state.dur = 'all'; state.size = 'all'; state.offset = 0;
   lastPlatSig = '';
   document.getElementById('qInput').value = '';
   document.getElementById('streamerSelect').value = '';
   document.getElementById('dateFrom').value = '';
   document.getElementById('dateTo').value = '';
-  document.getElementById('multiOnly').checked = false;
+  filterFields.forEach(field => { field.value = ''; });
   syncChipGroup('#sourceChips', 'source', 'all');
   syncChipGroup('#dateModeChips', 'datemode', 'recorded');
   syncChipGroup('#dateQuickChips', 'range', 'all');
@@ -1361,13 +1373,18 @@ state.dateMode = params.get('date_mode') === 'uploaded' ? 'uploaded' : 'recorded
 state.month = params.get('month') || '';
 state.dateFrom = params.get('from') || '';
 state.dateTo = params.get('to') || '';
+if (state.dateFrom || state.dateTo) syncChipGroup('#dateQuickChips', 'range', '');
 document.getElementById('dateFrom').value = state.dateFrom;
 document.getElementById('dateTo').value = state.dateTo;
 state.dur = params.get('dur') || 'all';
 state.size = params.get('size') || 'all';
-state.multiOnly = params.get('multi') === '1';
-document.getElementById('multiOnly').checked = state.multiOnly;
-state.sort = params.get('sort') || 'newest';
+const initMode = params.get('mode') || 'all';
+filterFields.forEach(field => { field.value = params.get(field.id) || ''; });
+if (initMode === 'multi' || params.get('multi') === '1') document.getElementById('parts').value = 'multi';
+if (initMode === 'unmapped') document.getElementById('mapping').value = 'unmapped';
+state.streamerSort = params.get('streamer_sort') || 'count';
+document.getElementById('streamerSortSelect').value = state.streamerSort;
+state.sort = params.get('sort') || (initMode === 'recent' ? 'upload_newest' : 'newest');
 document.getElementById('sortSelect').value = state.sort;
 state.view = params.get('view') || 'list';
 document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
@@ -1376,7 +1393,7 @@ syncChipGroup('#dateModeChips', 'datemode', state.dateMode);
 syncChipGroup('#durChips', 'dur', state.dur);
 syncChipGroup('#sizeChips', 'size', state.size);
 
-const initMode = params.get('mode') || 'all';
 updateFavBadge();
-setMode(['all', 'streamers', 'topics', 'recent', 'multi', 'favorites', 'unmapped', 'stats'].includes(initMode) ? initMode : 'all', false);
+const initialTab = initMode === 'topics' ? 'streamers' : initMode;
+setMode(['streamers', 'favorites', 'stats'].includes(initialTab) ? initialTab : 'all', false);
 runQuery();

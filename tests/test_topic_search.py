@@ -445,7 +445,7 @@ class TopicSearchTests(unittest.TestCase):
             base = Path(tmpdir)
             db_path = base / "state.db"
             db = StateDB(str(db_path))
-            db.save_topics({"-10099": {"@Alice": 10, "@EmptyTracked": 30}})
+            db.save_topics({"-10099": {"@Alice": 10, "@Other_Name": 10, "@EmptyTracked": 30}})
             db.set_topic_title("-10099", 10, "Alice Archiv")
             db.append_vod_index({
                 "topic_id": 10,
@@ -499,6 +499,24 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(empty["topic_id"], 30)
             self.assertEqual(empty["count"], 0)
 
+            self.assertEqual(alice["duration_sec"], 3600)
+            self.assertEqual(mod._pick_display_name(["@alice", "Alice TV"]), "Alice TV")
+            for query in ("@other_name", "OTHERNAME", "othername Stream", "streamer:Other_Name"):
+                self.assertEqual(mod.INDEX.search_vods(query)["total"], 1)
+            self.assertEqual(mod.INDEX.get_streamers("OTHERNAME")["total"], 1)
+            self.assertEqual(mod.INDEX.get_streamers("30")["results"][0]["topic_id"], 30)
+
+            # Feed, export and search consume the same parameters.
+            params = {"mapping": "mapped", "parts": "multi", "min_minutes": "60", "max_minutes": "60"}
+            kwargs = mod._extract_vod_filter_kwargs(SimpleNamespace(query=params))
+            self.assertEqual(mod.INDEX.search_vods(**kwargs)["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods(mapping="mapped", parts_filter="single")["total"], 0)
+            self.assertEqual(mod.INDEX.search_vods(mapping="unmapped", parts_filter="single")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods(max_minutes=29)["total"], 0)
+            self.assertEqual(mod.INDEX.search_vods(min_minutes=61)["total"], 0)
+            self.assertEqual(mod.INDEX.search_vods(mode="multi")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods(mode="unmapped")["total"], 1)
+
             # Suchfilter & Sortierung
             filtered = mod.INDEX.get_streamers("twitch")
             self.assertEqual([s["name"] for s in filtered["results"]], ["Alice Archiv"])
@@ -509,10 +527,17 @@ class TopicSearchTests(unittest.TestCase):
             by_name = mod.INDEX.get_streamers(sort="name")
             self.assertEqual([s["name"] for s in by_name["results"]], ["@Bob", "@EmptyTracked", "Alice Archiv"])
 
+            # Equal display names must retain distinct Telegram links.
+            mod.INDEX._topics[30]["display_name"] = "Alice Archiv"
+            same_name = mod.INDEX.get_streamers("Alice Archiv")["results"]
+            self.assertEqual([(r["topic_id"], r["count"]) for r in same_name], [(10, 1), (30, 0)])
+
             # API-Endpoint Route ist registriert und Frontend-Assets sauber getrennt
             with mock.patch.object(mod.web, "Response", create=True, side_effect=lambda **kw: kw):
                 page = asyncio.run(mod.handle_index(None))
-            self.assertIn('data-mode="streamers"', page["text"])
+            self.assertEqual(page["text"].count('data-mode="'), 4)
+            for mode in ("all", "streamers", "favorites", "stats"):
+                self.assertIn(f'data-mode="{mode}"', page["text"])
             self.assertIn('/static/styles.css', page["text"])
             self.assertIn('/static/app.js', page["text"])
             app_js_text = (mod.STATIC_DIR / "app.js").read_text(encoding="utf-8")

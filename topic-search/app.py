@@ -56,10 +56,24 @@ def build_vod_url(topic_id: int, message_id: int) -> str:
 
 
 def _pick_display_name(aliases: list[str]) -> str:
-    handles = [a for a in aliases if a.startswith("@")]
-    if handles:
-        return handles[0]
-    return sorted(aliases, key=lambda x: (len(x), x.lower()))[0]
+    # Keep fallback ranking in sync with topic_routes.choose_topic_display_name.
+    def score(alias: str) -> int:
+        points = 0
+        if not alias.startswith("@"):
+            points += 2
+        if not alias.startswith("_"):
+            points += 1
+        if not alias.isdigit():
+            points += 2
+        if " " in alias:
+            points += 1
+        if any(ch.isupper() for ch in alias):
+            points += 1
+        if "." in alias:
+            points -= 1
+        return points
+
+    return sorted(aliases, key=lambda a: (-score(a), len(a), a.lower()))[0]
 
 
 def _clean_display_aliases(display_name: str, aliases: list[str]) -> list[str]:
@@ -210,7 +224,8 @@ def _item_search_blob(item: dict[str, Any]) -> str:
     return (
         f"{item.get('title', '')} {item.get('streamer', '')} "
         f"{item.get('topic_name', '')} {item.get('topic_display_name', '')} "
-        f"{item.get('platform', '')} {item.get('source', '')}"
+        f"{item.get('platform', '')} {item.get('source', '')} "
+        f"{' '.join(item.get('aliases') or [])}"
     ).lower()
 
 
@@ -962,6 +977,8 @@ class SearchIndex:
                 pass
             elif s_norm and item.get("streamer_key") == s_norm:
                 pass
+            elif s_norm and any(normalize_key(a) == s_norm for a in item.get("aliases", [])):
+                pass
             elif s_norm and normalize_key(item.get("streamer") or "") == s_norm:
                 pass
             else:
@@ -1071,6 +1088,10 @@ class SearchIndex:
         dur: str = "",
         size: str = "",
         multi_only: bool = False,
+        parts_filter: str = "",
+        mapping: str = "",
+        min_minutes: int = 0,
+        max_minutes: int = 0,
         sort: str = "newest",
         offset: int = 0,
         limit: int = 30,
@@ -1117,6 +1138,37 @@ class SearchIndex:
             else:
                 pool = list(self._all_vods)
 
+        # Topic titles and aliases can change independently of the FTS index.
+        if has_text_terms:
+            terms = [term.lower() for term in parsed_q["fts_terms"]]
+            keys = [normalize_key(term) for term in terms]
+            seen = {(v["topic_id"], v["message_id"]) for v in pool}
+            for tid, topic in self._topics.items():
+                aliases = topic["norm_aliases"]
+                remaining = [
+                    term for term, key in zip(terms, keys)
+                    if not any(term in raw or (key and key in norm) for raw, norm in aliases)
+                ]
+                if len(remaining) == len(terms):
+                    continue
+                for vod in self._vods_by_topic.get(tid, []):
+                    if (tid, vod["message_id"]) in seen:
+                        continue
+                    if remaining:
+                        blob = _item_search_blob(vod)
+                        if not all(term in blob for term in remaining):
+                            continue
+                    pool.append(vod)
+
+        if mapping in ("mapped", "unmapped"):
+            pool = [v for v in pool if (int(v.get("topic_id") or 0) > 0) == (mapping == "mapped")]
+        if parts_filter == "single":
+            pool = [v for v in pool if int(v.get("parts") or 1) == 1]
+        if min_minutes or max_minutes:
+            pool = [v for v in pool if 0 < v["duration_sec"]
+                    and min_minutes * 60 <= v["duration_sec"]
+                    and (not max_minutes or v["duration_sec"] <= max_minutes * 60)]
+
         topic_filter = str(topic_id or "").strip()
         if topic_filter:
             pool = [item for item in pool if str(item.get("topic_id") or "") == topic_filter]
@@ -1151,7 +1203,7 @@ class SearchIndex:
                 date_to=d_to,
                 dur=dur_clean,
                 size=size_clean,
-                multi_only=multi_only,
+                multi_only=multi_only or parts_filter == "multi",
                 min_parts=parsed_q["min_parts"],
                 max_parts=parsed_q["max_parts"],
                 exact_parts=parsed_q["exact_parts"],
@@ -1334,10 +1386,13 @@ class SearchIndex:
 
         for v in self._all_vods:
             s_key = v.get("streamer_key") or normalize_key(v.get("streamer") or "")
+            tid = int(v.get("topic_id") or 0)
+            if not s_key and tid > 0:
+                s_key = f"topic{tid}"
             if not s_key:
                 continue
-            tid = int(v.get("topic_id") or 0)
-            b = buckets.get(s_key)
+            group = f"topic:{tid}" if tid > 0 else s_key
+            b = buckets.get(group)
             if b is None:
                 b = {
                     "key": s_key,
@@ -1351,7 +1406,8 @@ class SearchIndex:
                     "last_date": "",
                     "platforms": set(),
                 }
-                buckets[s_key] = b
+                buckets[group] = b
+            b["duration_sec"] = b.get("duration_sec", 0) + v.get("duration_sec", 0)
             b["count"] += 1
             b["size_mb"] += float(v.get("size_mb_num") or 0.0)
             if int(v.get("parts") or 1) > 1:
@@ -1361,11 +1417,6 @@ class SearchIndex:
                 b["last_date"] = d
             if v.get("platform"):
                 b["platforms"].add(str(v["platform"]).strip().lower())
-            if not b["topic_id"] and tid > 0:
-                b["topic_id"] = tid
-                b["topic_url"] = v.get("topic_url") or ""
-                if v.get("aliases"):
-                    b["aliases"] = list(v.get("aliases") or [])
             if tid > 0:
                 represented_topic_ids.add(tid)
 
@@ -1374,12 +1425,7 @@ class SearchIndex:
             if tid in represented_topic_ids:
                 continue
             t_key = normalize_key(topic["display_name"]) or f"topic{tid}"
-            if t_key in buckets:
-                if not buckets[t_key]["topic_id"]:
-                    buckets[t_key]["topic_id"] = tid
-                    buckets[t_key]["topic_url"] = topic["topic_url"]
-                continue
-            buckets[t_key] = {
+            buckets[f"topic:{tid}"] = {
                 "key": t_key,
                 "name": topic["display_name"],
                 "topic_id": tid,
@@ -1395,15 +1441,11 @@ class SearchIndex:
         items: list[dict[str, Any]] = []
         for b in buckets.values():
             if q_raw:
-                haystack = " ".join(
-                    [
-                        b["name"],
-                        b["key"],
-                        " ".join(b["aliases"]),
-                        " ".join(b["platforms"]),
-                    ]
-                ).lower()
-                if q_raw not in haystack and (not q_norm or q_norm not in normalize_key(haystack)):
+                fields = [b["name"], b["key"], *b["aliases"], *b["platforms"]]
+                if not (b["topic_id"] and q_raw == str(b["topic_id"])) and not any(
+                    q_raw in field.lower() or (q_norm and q_norm in normalize_key(field))
+                    for field in fields
+                ):
                     continue
             items.append({
                 "key": b["key"],
@@ -1412,6 +1454,7 @@ class SearchIndex:
                 "topic_url": b["topic_url"],
                 "aliases": b["aliases"],
                 "count": b["count"],
+                "duration_sec": round(b.get("duration_sec", 0)),
                 "size_mb": round(b["size_mb"], 1),
                 "multi_count": b["multi_count"],
                 "last_date": b["last_date"],
@@ -1862,7 +1905,18 @@ def _extract_vod_filter_kwargs(request: web.Request, *, default_limit: int = 30,
         limit = max(1, min(max_limit, int(request.query.get("limit", str(default_limit)))))
     except ValueError:
         limit = default_limit
+
+    def minutes(key: str) -> int:
+        try:
+            return max(0, int(request.query.get(key, "0")))
+        except ValueError:
+            return 0
+
     return {
+        "parts_filter": request.query.get("parts", ""),
+        "mapping": request.query.get("mapping", ""),
+        "min_minutes": minutes("min_minutes"),
+        "max_minutes": minutes("max_minutes"),
         "query": request.query.get("q", ""),
         "mode": request.query.get("mode", "all"),
         "platform": request.query.get("platform", ""),
