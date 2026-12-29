@@ -208,6 +208,27 @@ Ein Deploy kostet damit hoechstens einen Teil, nie die ganze Queue.
 
 ## Betrieb
 
+### Beide Dienste aktualisieren
+
+Warte laufende Uploads ab. Führe dann im Projektverzeichnis aus
+
+```bash
+git pull --ff-only
+./deploy.sh
+```
+
+Wenn das Update bereits lokal vorliegt, genügt `./deploy.sh`. Das Skript setzt
+eine eingerichtete Installation mit `vod-uploader/.env`, dem Docker-Netzwerk
+`n8n_n8n-network` und Docker Compose mit `--wait` voraus. Es prüft beide
+Konfigurationen und baut beide Images vor dem ersten Neustart. Danach ersetzt
+es zuerst den Uploader und dann Topic Search und wartet jeweils auf den
+Healthcheck. Die eingebundenen Datenverzeichnisse und die Konfiguration bleiben
+erhalten. Bei Fehlern stoppt das Skript ohne automatisches Rollback.
+
+### Uploader einzeln verwalten
+
+Im Verzeichnis `vod-uploader` gelten folgende Befehle.
+
 ```bash
 # Bauen und starten
 docker compose build

@@ -371,22 +371,15 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("-avoid_negative_ts", cmd)
             self.assertIn("+genpts+discardcorrupt", cmd)
 
-            # 1b. Speicherschonender Chunk-Split (-ss/-t pro Teil, stoppt bei EOF)
+            # 1b. Speicherschonender Chunk-Split (auch nach EOF liefert FFmpeg Daten)
             chunk_cmds = []
 
             async def _fake_chunk_exec(*c, **kw):
                 chunk_cmds.append(list(c))
-                # Erste 3 Teile >= 64 KiB, 4. Teil leer (EOF)
-                if len(chunk_cmds) <= 3:
-                    Path(c[-1]).write_bytes(b"x" * (70 * 1024))
-                else:
-                    Path(c[-1]).write_bytes(b"")
+                Path(c[-1]).write_bytes(b"x" * (70 * 1024))
                 return _FakeProc(0, [])
 
-            with (
-                mock.patch.object(media_utils, "get_video_start_time", new=mock.AsyncMock(return_value=0.0)),
-                mock.patch("asyncio.create_subprocess_exec", side_effect=_fake_chunk_exec),
-            ):
+            with mock.patch("asyncio.create_subprocess_exec", side_effect=_fake_chunk_exec):
                 c_parts = await media_utils.run_ffmpeg_chunked_split(
                     os.path.join(td, "big8gb.mp4"),
                     os.path.join(td, "chunk_%03d.mp4"),
@@ -397,7 +390,8 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(c_parts), 3)
             self.assertIn("-ss", chunk_cmds[0])
             self.assertIn("-t", chunk_cmds[0])
-            self.assertIn("-t", chunk_cmds[2])
+            self.assertNotIn("-t", chunk_cmds[2])
+            self.assertEqual(len(chunk_cmds), 3)
 
             # 1c. Loop-Schutz: Wenn ein Split keinen echten Fortschritt macht (Teil == Eingabegroesse),
             # darf split_video_to_parts nicht endlos loopen.
@@ -417,15 +411,15 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(media_utils, "get_video_duration", new=mock.AsyncMock(return_value=7200.0)),
                 mock.patch.object(media_utils, "run_ffmpeg_segment", side_effect=_fake_no_progress),
             ):
-                res_parts = await media_utils.split_video_to_parts(
-                    big_in,
-                    td,
-                    "job-no-loop",
-                    threshold_bytes=100 * 1024,
-                    target_bytes=80 * 1024,
-                )
+                with self.assertRaisesRegex(RuntimeError, "ohne Fortschritt"):
+                    await media_utils.split_video_to_parts(
+                        big_in,
+                        td,
+                        "job-no-loop",
+                        threshold_bytes=100 * 1024,
+                        target_bytes=80 * 1024,
+                    )
             self.assertLessEqual(calls["n"], 4)
-            self.assertTrue(len(res_parts) >= 1)
 
             # 2. Fehlerfall: Fehlermeldung zeigt das Ende (nicht das Banner am Anfang)
             many_lines = [f"noise line {i}\n".encode() for i in range(250)] + [b"ACTUAL_ROOT_CAUSE_ERROR\n"]
