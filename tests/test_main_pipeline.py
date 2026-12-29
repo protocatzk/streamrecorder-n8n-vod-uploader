@@ -321,6 +321,79 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ok_resp.headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(ok_resp.headers.get("Referrer-Policy"), "same-origin")
 
+    async def test_split_recovery_switches_method_and_cleans_bad_parts(self):
+        import media_utils
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td, "source.mp4")
+            source.write_bytes(b"x" * 300)
+
+            async def bad_segments(fp, pattern, *args, count=4, **kwargs):
+                paths = [pattern % i for i in range(count)]
+                for path in paths:
+                    Path(path).write_bytes(b"x" * 100)
+                return paths
+
+            async def good_chunks(fp, pattern, *args, **kwargs):
+                self.assertFalse(Path(pattern % 3).exists())
+                return await bad_segments(fp, pattern, count=3)
+
+            with (
+                mock.patch.object(media_utils, "get_video_duration", return_value=30),
+                mock.patch.object(media_utils, "run_ffmpeg_segment", side_effect=bad_segments) as first,
+                mock.patch.object(media_utils, "run_ffmpeg_chunked_split", side_effect=good_chunks) as second,
+            ):
+                paths = await self.main.split_with_recovery(
+                    str(source), td, "retry", 30, lambda: None, 120, 100,
+                )
+            first.assert_awaited_once()
+            second.assert_awaited_once()
+            self.assertEqual(len(paths), 3)
+            self.assertTrue(source.exists())
+
+    async def test_split_failure_keeps_original_and_reports_three_attempts(self):
+        payload = dict(source="streamrecorder", recording_id="bad-split", streamer="Test",
+                       title="Split", download_url="https://example.invalid/video.mp4")
+        key = self.main.JOB_STORE.key_for(payload)
+        rec = await self.main.JOB_STORE.acreate(key, payload, "bad-split")
+        directory = Path(rec["job_dir"])
+        source = directory / "stream_bad-split.mp4"
+        source.write_bytes(b"x" * 300)
+        await self.main.JOB_STORE.aupdate(key, downloaded=True, downloaded_size=300,
+                                          video_path=str(source), stage="splitting")
+        self.main.state.telegram_client = SimpleNamespace()
+
+        async def broken(*args, **kwargs):
+            step = directory / "split_step_1"
+            step.mkdir()
+            (step / "part_000.mp4").write_bytes(b"bad")
+            raise RuntimeError("FFmpeg-Fehler")
+
+        with (
+            mock.patch.object(self.main, "get_split_limits", return_value=(120, 100)),
+            mock.patch.object(self.main, "get_video_duration", return_value=30),
+            mock.patch.object(self.main, "split_video_to_parts", side_effect=broken) as split,
+        ):
+            result, status = await self.main.process_job(payload, job_key=key)
+        self.assertEqual(status, 500)
+        self.assertIn("nach 3 Versuchen", result["error"])
+        self.assertEqual([call.kwargs["attempt"] for call in split.await_args_list], [1, 2, 3])
+        self.assertEqual(self.main.JOB_STORE.get(key)["status"], "failed")
+        self.assertEqual(source.read_bytes(), b"x" * 300)
+        self.assertFalse((directory / "split_step_1").exists())
+
+    def test_upload_guard_rejects_extra_parts_before_telegram(self) -> None:
+        validate = self.main.validate_upload_parts
+        parts = [{"path": f"part_{i}.mp4"} for i in range(66)]
+        with self.assertRaisesRegex(RuntimeError, "66 Videoteile"):
+            validate(parts, 300, 100, 120)
+        with mock.patch("os.path.getsize", return_value=100):
+            validate(parts[:3], 300, 100, 120)
+            with self.assertRaisesRegex(RuntimeError, "15 %"):
+                validate(parts[:4], 300, 100, 120)
+            with self.assertRaisesRegex(RuntimeError, "doppelte"):
+                validate(parts[:1] * 3, 300, 100, 120)
+
     async def test_ffmpeg_segment_large_file_flags_tail_error_and_empty_part_cleanup(self) -> None:
         import media_utils
 

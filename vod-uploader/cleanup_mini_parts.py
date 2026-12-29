@@ -1,0 +1,153 @@
+"""Find repeated trailing Streamrecorder clips in Telegram channels and forums."""
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+
+
+def identify(message):
+    text = message.raw_text or ""
+    part = re.search(r"Neues Stream-Recording\s*\(Teil (\d+)/(\d+)\)", text)
+    recording = re.search(r"(?m)^🆔\s*ID:\s*(\d+)\s*$", text)
+    streamer = re.search(r"(?m)^👤\s*Streamer:\s*([^\n]+)", text)
+    if not (part and recording and streamer and message.video):
+        return None
+    return recording[1], streamer[1].strip(), int(part[2]), int(part[1])
+
+
+async def duplicates(client, messages):
+    # Only complete, unambiguous series in chronological order.
+    ordered = sorted(messages, key=lambda m: m.id)
+    labels = [identify(m) for m in ordered]
+    if not labels or not all(labels):
+        return []
+    key = labels[0][:3]
+    if len(ordered) != key[2] or any(label != (*key, i) for i, label in enumerate(labels, 1)):
+        return []
+    tail = []
+    for msg in reversed(ordered):
+        if not (0 < (msg.file.duration or 0) <= 10 and 0 < (msg.file.size or 0) <= 8 * 1024**2):
+            break
+        tail.append(msg)
+    if len(tail) < 3 or len(tail) == len(ordered):
+        return []
+    if (ordered[-len(tail)-1].file.duration or 0) < 60:
+        return []
+    seen = set()
+    remove = []
+    for msg in reversed(tail):
+        data = await client.download_media(msg, file=bytes)
+        if not data or len(data) != msg.file.size:
+            raise RuntimeError(f"Unvollständiger Download von Nachricht {msg.id}")
+        digest = hashlib.sha256(data).digest()
+        if digest in seen:
+            remove.append(msg.id)
+        seen.add(digest)
+    return remove
+
+
+def update_index(db, chat, removed):
+    with db:
+        for row_id, raw in db.execute(
+            "SELECT id, message_ids_json FROM vod_index WHERE forum_chat_id=?", (str(chat),)
+        ).fetchall():
+            ids = json.loads(raw)
+            kept = [mid for mid in ids if mid not in removed]
+            if kept != ids:
+                db.execute("UPDATE vod_index SET message_ids_json=? WHERE id=? AND message_ids_json=?",
+                           (json.dumps(kept), row_id, raw))
+
+
+async def run(args):
+    from telethon import TelegramClient, types
+    from telethon.sessions import StringSession
+    token = os.getenv("TELEGRAM_USER_SESSION_STRING", "").strip()
+    if not token:
+        # Read a snapshot so the running uploader keeps its own session database.
+        filename = os.getenv("TELEGRAM_USER_SESSION_FILE", "").strip()
+        if not filename:
+            raise SystemExit("Eine Telegram-Benutzersession ist erforderlich.")
+        from telethon.sessions import SQLiteSession
+        path = Path(filename if filename.endswith(".session") else filename + ".session")
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = str(Path(tmp, "user.session"))
+            source = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+            dest = sqlite3.connect(snapshot)
+            try:
+                source.backup(dest)
+            finally:
+                source.close()
+                dest.close()
+            session = SQLiteSession(snapshot)
+            try:
+                token = StringSession.save(session)
+            finally:
+                session.close()
+    chats = {int(os.environ[name]) for name in (
+        "STREAMRECORDER_CHAT_ID", "TELEGRAM_CHAT_ID", "TELEGRAM_FORUM_CHAT_ID"
+    ) if os.getenv(name, "").strip()}
+    if not chats or any(cid >= -1000000000000 for cid in chats):
+        raise SystemExit("Bitte numerische Telegram-Channel-IDs (-100…) konfigurieren.")
+    if args.apply and not args.recording:
+        raise SystemExit("--apply erfordert --recording ID")
+    client = TelegramClient(StringSession(token), int(os.environ["TELEGRAM_API_ID"]),
+                            os.environ["TELEGRAM_API_HASH"])
+    await client.connect()
+    try:
+        if not await client.is_user_authorized():
+            raise SystemExit("Telegram-Session nicht autorisiert.")
+        entities = {d.id: d.entity async for d in client.iter_dialogs() if d.id in chats}
+        if any(not isinstance(entities.get(cid), types.Channel) for cid in chats):
+            raise SystemExit("Nicht alle Channels/Foren sind in der Benutzer-Session verfügbar.")
+        plans = []
+        for cid, entity in entities.items():
+            groups = {}
+            async for msg in client.iter_messages(entity, limit=args.limit):
+                label = identify(msg)
+                if label and (not args.recording or label[0] == args.recording):
+                    groups.setdefault(label[:3], []).append(msg)
+            for key, messages in groups.items():
+                ids = await duplicates(client, messages)
+                if ids:
+                    print(f"Chat {cid}, Aufnahme {key[0]}, {key[1]}, {key[2]} Teile, "
+                          f"bytegleiche Kopien ({len(ids)}): {ids}")
+                    plans.append((cid, ids))
+        if not plans:
+            print("Keine sicher erkannten Kopien im geprüften Bereich.")
+            return
+        if not args.apply:
+            print("Vorschau beendet. Keine Nachrichten gelöscht.")
+            return
+        path = Path(os.getenv("STATE_DB_FILE") or "/app/state/state.db")
+        if os.getenv("STATE_BACKEND") == "json" or not path.is_file():
+            raise SystemExit("Löschen erfordert den aktiven SQLite-Index.")
+        db = sqlite3.connect(path)
+        try:
+            db.execute("SELECT id, forum_chat_id, message_ids_json FROM vod_index LIMIT 0")
+            for cid, ids in plans:
+                for start in range(0, len(ids), 100):
+                    batch = ids[start:start+100]
+                    await client.delete_messages(entities[cid], batch)
+                    remaining = await client.get_messages(entities[cid], ids=batch)
+                    deleted = set(batch) - {m.id for m in remaining if m}
+                    update_index(db, cid, deleted)
+                    print(f"Chat {cid}: {len(deleted)} Löschungen bestätigt.")
+                    if len(deleted) != len(batch):
+                        raise RuntimeError("Nicht alle Löschungen bestätigt.")
+        finally:
+            db.close()
+    finally:
+        await client.disconnect()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recording")
+    parser.add_argument("--limit", type=int, default=5000, help="Nachrichten pro Chat")
+    parser.add_argument("--apply", action="store_true")
+    asyncio.run(run(parser.parse_args()))

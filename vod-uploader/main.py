@@ -1,7 +1,6 @@
 import os
 import re
 import sys
-import glob
 import math
 import shutil
 import asyncio
@@ -571,6 +570,26 @@ def get_upload_client() -> TelegramClient | None:
     return state.telegram_client
 
 
+def validate_upload_parts(parts: list[dict], source_size: int, target: int, limit: int) -> None:
+    """Prüft auch gespeicherte Teile vor dem ersten Telegram-Aufruf."""
+    expected = math.ceil(source_size / target) if source_size > limit else 1
+    # Reserve für variable Bitraten und erneutes Teilen einzelner großer Abschnitte.
+    maximum = 2 * expected if source_size > limit else 1
+    if not 1 <= len(parts) <= maximum:
+        raise RuntimeError(
+            f"Upload gestoppt: {len(parts)} Videoteile, erwartet ca. {expected}, maximal {maximum}."
+        )
+    paths = [part["path"] for part in parts]
+    if len(set(paths)) != len(paths):
+        raise RuntimeError("Upload gestoppt: doppelte Dateipfade in der Teileliste.")
+    sizes = [os.path.getsize(path) for path in paths]
+    if any(size <= 0 or size > limit for size in sizes):
+        raise RuntimeError("Upload gestoppt: leerer oder zu großer Videoteil.")
+    # Stream-Copy kann an Keyframes überlappen und Container-Overhead hinzufügen.
+    if sum(sizes) > source_size * 1.15:
+        raise RuntimeError("Upload gestoppt: Videoteile zusammen über 15 % größer als das Original.")
+
+
 def get_split_limits() -> tuple[int, int]:
     """Liefert (split_threshold_bytes, target_part_size_bytes) passend zum aktiven Upload-Client."""
     if state.user_upload_enabled:
@@ -802,9 +821,11 @@ async def split_video_to_parts(
     cancel_check=None,
     split_threshold_bytes: int | None = None,
     target_part_size_bytes: int | None = None,
+    attempt: int = 1,
 ) -> list[str]:
     default_threshold, default_target = get_split_limits()
     return await _media_split_video_to_parts(
+        attempt=attempt,
         input_file=input_file,
         job_dir=job_dir,
         job_id=job_id,
@@ -814,6 +835,33 @@ async def split_video_to_parts(
         ffmpeg_threads=FFMPEG_THREADS,
         cancel_check=cancel_check,
     )
+
+
+def clear_split_outputs(job_dir: str) -> None:
+    for name in os.listdir(job_dir):
+        if re.fullmatch(r"split_step_[0-9]+", name):
+            shutil.rmtree(os.path.join(job_dir, name))
+
+
+async def split_with_recovery(source, job_dir, job_id, duration, cancel_check, limit, target):
+    size = os.path.getsize(source)
+    for attempt in range(1, 4):
+        cancel_check()
+        try:
+            paths = await split_video_to_parts(
+                source, job_dir, job_id, initial_duration=duration,
+                cancel_check=cancel_check, split_threshold_bytes=limit,
+                target_part_size_bytes=target, attempt=attempt,
+            )
+            validate_upload_parts([{"path": path} for path in paths], size, target, limit)
+            return paths
+        except JobCancelled:
+            raise
+        except Exception as exc:
+            logger.warning(f"[{job_id}] Aufteilung {attempt}/3 fehlgeschlagen: {exc}")
+            clear_split_outputs(job_dir)
+            if attempt == 3:
+                raise RuntimeError(f"Aufteilung nach 3 Versuchen fehlgeschlagen: {exc}") from exc
 
 
 async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int]:
@@ -1262,14 +1310,23 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
             upload_files: list[dict] = list(saved_parts)
 
             # 3. Aufteilung nur berechnen, wenn noch keine Teile gespeichert sind
-            if upload_files and not all(os.path.exists(part.get("path", "")) for part in upload_files):
-                logger.warning(f"[{job_id}] Gespeicherte Videoteile fehlen, Aufteilung wird neu erstellt.")
-                upload_files = []
-
             upload_client = get_upload_client()
             if upload_client is None:
                 raise RuntimeError("Kein aktiver Telegram-Client für Upload verfügbar.")
             split_threshold_bytes, target_part_size_bytes = get_split_limits()
+
+            if upload_files or uploaded_message_ids:
+                try:
+                    validate_upload_parts(upload_files, actual_size, target_part_size_bytes, split_threshold_bytes)
+                except (RuntimeError, FileNotFoundError) as exc:
+                    if uploaded_message_ids or any(part.get("message_id") for part in upload_files):
+                        raise RuntimeError(f"Aufteilung nach Teilupload nicht sicher ersetzbar: {exc}") from exc
+                    logger.warning(f"[{job_id}] Gespeicherte Teile verworfen: {exc}")
+                    await JOB_STORE.aupdate(key, parts=[], stage="splitting")
+                    saved_parts = upload_files = []
+
+            if not upload_files:
+                clear_split_outputs(job_dir)
 
             if not upload_files and actual_size > split_threshold_bytes:
                 split_disk_check = check_disk_space(
@@ -1303,20 +1360,13 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                         "disk": split_disk_check,
                     }, 200
 
-                for stale_step in glob.glob(os.path.join(job_dir, "split_step_*")):
-                    shutil.rmtree(stale_step, ignore_errors=True)
                 duration_sec = await get_video_duration(temp_video)
                 if not duration_sec:
                     duration_sec = parse_duration_to_seconds(duration)
 
-                split_parts = await split_video_to_parts(
-                    temp_video,
-                    job_dir,
-                    job_id,
-                    initial_duration=duration_sec,
-                    cancel_check=cancel_check,
-                    split_threshold_bytes=split_threshold_bytes,
-                    target_part_size_bytes=target_part_size_bytes,
+                split_parts = await split_with_recovery(
+                    temp_video, job_dir, job_id, duration_sec, cancel_check,
+                    split_threshold_bytes, target_part_size_bytes,
                 )
                 total_parts = len(split_parts)
                 logger.info(f"[{job_id}] Finale Anzahl geprüfter Video-Teile: {total_parts}")
@@ -1382,6 +1432,7 @@ async def process_job(data: dict, job_key: str | None = None) -> tuple[dict, int
                 display_filename_single = f"{clean_streamer}_{job_id}.mp4"
                 upload_files.append({"path": temp_video, "caption": caption, "filename": display_filename_single})
 
+            validate_upload_parts(upload_files, actual_size, target_part_size_bytes, split_threshold_bytes)
             await JOB_STORE.aupdate(key, parts=upload_files, stage="uploading")
             if saved_parts:
                 logger.info(f"[{job_id}] Setze Upload mit {len(upload_files)} gespeicherten Teil(en) fort.")
