@@ -508,11 +508,77 @@ class TopicSearchTests(unittest.TestCase):
             by_name = mod.INDEX.get_streamers(sort="name")
             self.assertEqual([s["name"] for s in by_name["results"]], ["@Bob", "@EmptyTracked", "Alice Archiv"])
 
-            # API-Endpoint Route ist registriert
+            # API-Endpoint Route ist registriert und Frontend-Assets sauber getrennt
             with mock.patch.object(mod.web, "Response", create=True, side_effect=lambda **kw: kw):
                 page = asyncio.run(mod.handle_index(None))
             self.assertIn('data-mode="streamers"', page["text"])
-            self.assertIn('/api/streamers', page["text"])
+            self.assertIn('/static/styles.css', page["text"])
+            self.assertIn('/static/app.js', page["text"])
+            app_js_text = (mod.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+            self.assertIn('/api/streamers', app_js_text)
+
+    def test_search_rev_skips_reload_on_unrelated_writes_and_security_headers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="topic_search_rev_") as tmpdir:
+            base = Path(tmpdir)
+            db_path = base / "state.db"
+            db = StateDB(str(db_path))
+            db.save_topics({"-10099": {"@Alice": 10}})
+            rev_before = db._conn.execute(
+                "SELECT value FROM schema_meta WHERE key = 'search_rev'"
+            ).fetchone()[0]
+
+            mod = _load_topic_search({
+                "FORUM_CHAT_ID": "-10099",
+                "STATE_DB_FILE": str(db_path),
+                "TOPICS_CACHE_FILE": str(base / "missing.json"),
+                "VOD_INDEX_FILE": str(base / "missing.jsonl"),
+                "JOBS_FILE": str(base / "missing.json"),
+            })
+            mod.INDEX.refresh_if_needed()
+            self.assertEqual(mod.INDEX._db_search_rev, rev_before)
+
+            # Unabhaengiger Write (Session) darf search_rev nicht erhoehen
+            db.save_sessions({"sid-1": {"user": "@tester", "created_at": 1.0, "expires_at": 9999999999.0}})
+            rev_after_session = db._conn.execute(
+                "SELECT value FROM schema_meta WHERE key = 'search_rev'"
+            ).fetchone()[0]
+            self.assertEqual(rev_after_session, rev_before)
+
+            # Relevanter Write (vod_index) erhoeht search_rev und wird beim Refresh sichtbar
+            db.append_vod_index({
+                "key": "streamrecorder:rev-1",
+                "job_id": "rev-1",
+                "forum_chat_id": "-10099",
+                "topic_id": 10,
+                "message_id": 501,
+                "streamer": "@Alice",
+                "topic_name": "@Alice",
+                "title": "New Rev VOD",
+                "platform": "twitch",
+                "finished_at": "2026-12-20T10:00:00+00:00",
+                "source": "streamrecorder",
+            })
+            rev_after_vod = db._conn.execute(
+                "SELECT value FROM schema_meta WHERE key = 'search_rev'"
+            ).fetchone()[0]
+            self.assertNotEqual(rev_after_vod, rev_before)
+            db.close()
+
+            mod.INDEX._db_sig = None  # Force re-check
+            mod.INDEX.refresh_if_needed()
+            self.assertEqual(mod.INDEX._db_search_rev, rev_after_vod)
+            self.assertEqual(mod.INDEX._total_indexed_vods, 1)
+
+            # Security-Header Middleware
+            resp = asyncio.run(
+                mod._security_headers_middleware(
+                    None,
+                    lambda req: asyncio.sleep(0, result=mod.web.Response(text="ok")),
+                )
+            )
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
+            self.assertIn("Referrer-Policy", resp.headers)
 
 
 if __name__ == "__main__":

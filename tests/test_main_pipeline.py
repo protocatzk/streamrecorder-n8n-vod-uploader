@@ -274,6 +274,51 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(done_resp.status, 200)
             self.assertEqual(done_resp.body["status"], "done")
 
+    async def test_security_hardening_cookie_endpoint_auth_ratelimit_and_csrf(self) -> None:
+        # 1. /cookies/streamrecorder lehnt ohne INTERNAL_API_TOKEN immer ab (fail-closed)
+        with mock.patch.object(self.main, "INTERNAL_API_TOKEN", None):
+            resp = await self.main.handle_streamrecorder_cookie(
+                FakeRequest(path="/cookies/streamrecorder", query={"account": "ripperchieff"})
+            )
+            self.assertEqual(resp.status, 401)
+
+        # 2. /voduploader/api/auth/request limitiert pro IP
+        self.main.state.auth_rate_limit.clear()
+        for _ in range(self.main.AUTH_RATE_LIMIT_MAX_REQUESTS):
+            r = await self.main.handle_auth_request(
+                FakeRequest(path="/voduploader/api/auth/request", method="POST", remote="10.0.0.5")
+            )
+            self.assertEqual(r.status, 200)
+        blocked = await self.main.handle_auth_request(
+            FakeRequest(path="/voduploader/api/auth/request", method="POST", remote="10.0.0.5")
+        )
+        self.assertEqual(blocked.status, 429)
+
+        # 3. Middleware blockiert Cross-Origin-POST mit Session-Cookie & setzt Security-Header
+        async def _ok_handler(req):
+            return self.main.web.json_response({"ok": True})
+
+        csrf_req = FakeRequest(
+            path="/voduploader/api/jobs/cancel",
+            method="POST",
+            cookies={"vod_session": "sid"},
+            headers={"Origin": "https://evil.example", "Host": "dash.example"},
+        )
+        csrf_resp = await self.main._static_no_cache_middleware(csrf_req, _ok_handler)
+        self.assertEqual(csrf_resp.status, 403)
+
+        ok_req = FakeRequest(
+            path="/voduploader/api/jobs/cancel",
+            method="POST",
+            cookies={"vod_session": "sid"},
+            headers={"Origin": "https://dash.example", "Host": "dash.example"},
+        )
+        ok_resp = await self.main._static_no_cache_middleware(ok_req, _ok_handler)
+        self.assertEqual(ok_resp.status, 200)
+        self.assertEqual(ok_resp.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(ok_resp.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(ok_resp.headers.get("Referrer-Policy"), "same-origin")
+
 
 if __name__ == "__main__":
     unittest.main()

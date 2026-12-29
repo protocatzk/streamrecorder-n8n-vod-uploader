@@ -26,18 +26,22 @@ aufteilt und in Telegram-Foren ablegt. Zusaetzlich archiviert der Bot Videos aus
 - [Fehlersuche](#fehlersuche)
 ## Features
 
-- **Streamrecorder-Uploads** per n8n: Download, optionales 1,8-GB-Splitting,
+- **Streamrecorder-Uploads** per n8n oder eingebautem `streamrecorder_poller`: Download,
+  optionales 1,8-GB-/3,7-GB-Splitting (Bot bzw. Telegram-Premium-User-Session),
   Telegram-Upload, Weiterleitung in Forum-Topics, Markierung als `downloaded`.
-- **Dynamische Zielkanäle**: Die n8n-Workflows lesen die abonnierten TargetIDs
-  bei jedem Lauf live aus dem Streamrecorder-Account, statt sie zu pflegen.
+- **Dynamische Zielkanäle**: Streamrecorder-Targets werden live aus dem Account gelesen.
 - **RSS-Archiv**: rss.app-Feeds (YouTube, TikTok, X, Instagram, ...) werden per
   `notube.cc` aufgeloest und durch dieselbe Pipeline geschickt.
-- **Dashboard** mit Login, Queue, aktivem Upload, Historie, Logs, RSS-Status,
-  Topic-Verwaltung und Buttons zum Starten der n8n-Workflows.
-- **Persistenter Job-State**: Neustarts/Deploys verlieren keine Jobs; bereits
-  hochgeladene Teile werden nach einem Abbruch uebersprungen.
-- **Idempotenz**: Doppelte `/upload`-Requests (z. B. n8n-Retries) erzeugen keine
-  doppelten Telegram-Nachrichten.
+- **Dashboard** (`/voduploader`) mit Telegram-Login, Queue, aktivem Upload, Historie,
+  Logs, RSS-Status, Cookie-Verwaltung, Topic-Verwaltung (`/voduploader/topics`),
+  Archiv-Pflege (`/voduploader/archive`), Live-Einstellungen (`/voduploader/settings`)
+  und Buttons zum Starten der n8n-Workflows.
+- **Öffentliche VOD-Suche (`topic-search`)**: Read-only-Webapp mit SQLite-FTS5-Volltextsuche,
+  Query-Operatoren, Streamer-Übersicht, Filter-RSS-Feeds und CSV/JSON-Export.
+- **Persistenter SQLite-State (`state.db`)**: Neustarts/Deploys verlieren weder Jobs noch
+  Dashboard-Sessions; bereits hochgeladene Teile werden nach einem Abbruch übersprungen.
+- **Idempotenz & Cross-Source-Dedup**: Doppelte `/upload`-Requests erzeugen keine doppelten
+  Telegram-Nachrichten; Duplikate zwischen Streamrecorder und RSS werden erkannt.
 
 ## Architektur
 
@@ -137,6 +141,9 @@ Die wichtigsten Variablen:
 | `POST` | `/voduploader/api/jobs/cancel` | Wartenden/laufenden Job abbrechen (`{"key": "..."}`) |
 | `GET` | `/voduploader` | Dashboard |
 | `GET` | `/voduploader/topics` | Topic-Verwaltung |
+| `GET` | `/voduploader/archive` | Archiv-Pflege (Duplikat-Scanner & Unmapped-Mapper) |
+| `GET` | `/voduploader/settings` | Schema-basierte Laufzeit-Einstellungen |
+| `GET` | `/cookies/streamrecorder` | Streamrecorder-Cookie für n8n (`INTERNAL_API_TOKEN` zwingend) |
 
 Unter dem Traefik-Prefix existieren dieselben Endpunkte zusaetzlich als
 `/voduploader/...` (das Dashboard nutzt diese Variante).
@@ -184,9 +191,11 @@ Das Volume `./state_data` (im Container `/app/state`) enthaelt:
 
 | Datei/Ordner | Inhalt |
 |---|---|
-| `jobs.json` | offene Jobs mit Stage, Versuchen und Teil-Manifest |
-| `done.json` | abgeschlossene Jobs fuer die Duplikat-Erkennung |
+| `state.db` | gemeinsame SQLite-Datenbank (Jobs, Done-Log, VOD-Suchindex inkl. FTS5, RSS-State, Sessions, Topics, Duplikat-Paare) |
 | `jobs/<key>/` | Download-Datei, Thumbnail und Split-Teile |
+
+`topic-search` mountet `./state_data` read-only (`:ro`) und liest direkt aus `state.db`
+(mit leichtgewichtigem `search_rev`-Check, sodass Sessions/RSS-Writes keinen Full-Reload auslösen).
 
 Ablauf bei einem Neustart:
 
@@ -232,8 +241,12 @@ Messenger öffentlich erreichbar sein.
 
 - Das Repository enthaelt **keine** Secrets: `.env`, `*.session`,
   `topics_cache.json`, `rss_data/`, `state_data/` und Cookies sind ignoriert.
-- Der Dashboard-Zugang ist an Telegram-Handles gebunden; die Session liegt nur
-  im Speicher (nach einem Neustart ist ein erneuter Login noetig).
+- Der Dashboard-Zugang ist an Telegram-Handles gebunden; Sessions werden mit einer
+  Obergrenze von max. 24h in `state.db` gespeichert (`HttpOnly`, `Secure`, `SameSite=Lax`),
+  mutierende Dashboard-Requests prüfen zusätzlich `Origin`/`Sec-Fetch-Site` (CSRF-Schutz)
+  und Login-Requests sind pro IP rate-limitiert.
+- Für interne API-Endpunkte sollte `INTERNAL_API_TOKEN` gesetzt werden; der Endpunkt
+  `/cookies/streamrecorder` verweigert ohne gesetzten Token grundsätzlich den Zugriff.
 - Der Container sollte nicht ungeschuetzt im Internet stehen. Fuer oeffentliche
   Hosts empfiehlt sich ein vorgeschalteter Auth-Proxy (das Beispiel nutzt Traefik
   plus Forward-Auth fuer n8n).
@@ -268,22 +281,36 @@ mitgeliefert.
 .
 ├── README.md                  # diese Datei
 ├── THIRD_PARTY_NOTICES.md     # Lizenzen und Hinweise Dritter
-├── .gitignore
+├── .github/workflows/ci.yml   # GitHub Actions (Syntax-Check + pytest)
+├── pytest.ini
+├── scripts/                   # Import-/Migrations-/Archiv-Skripte
+├── tests/                     # Automatisierte Test-Suite (pytest)
+├── topic-search/              # Öffentliche Read-Only-VOD-Suche (aiohttp + FTS5)
+│   ├── app.py
+│   ├── static/                # index.html, share.png
+│   ├── Dockerfile
+│   └── docker-compose.yml
 └── vod-uploader/
     ├── main.py                # aiohttp-Server, Dashboard, Upload-Pipeline
-    ├── fast_uploader.py       # paralleler Telegram-Chunk-Upload (Telethon-Beispiel)
+    ├── state_db.py            # SQLite-State-Store (Jobs, VOD-Index, FTS5, Sessions, Topics)
+    ├── fast_uploader.py       # paralleler Telegram-Chunk-Upload
     ├── job_store.py           # persistenter Job-Spool mit Resume
     ├── rss_archiver.py        # rss.app-Polling
     ├── notube_downloader.py   # notube.cc-Download
+    ├── streamrecorder_poller.py # direkter Streamrecorder-Poller
+    ├── archive_maintenance.py # Duplikat-Scanner & Unmapped-Mapper
+    ├── settings_store.py      # Laufzeit-Einstellungen
+    ├── cookie_manager.py      # Cookie-Verwaltung
+    ├── telegram_reports.py    # angepinnte Topic-Übersicht & Digest
     ├── topic_manager.py       # Forum-Topics und Alias-Cache
-    ├── template_loader.py     # laedt HTML-Templates aus templates/
-    ├── templates/             # login.html, dashboard.html, topics.html
+    ├── auth_utils.py          # Token-Auth, CSRF-Prüfung, Cookie-Parser
+    ├── templates/             # login, dashboard, topics, archive, settings
     ├── static/                # CSS/JS des Dashboards
-    ├── Dockerfile
+    ├── Dockerfile             # Multi-Stage-Build (Python 3.12-slim)
     ├── docker-compose.yml
     ├── requirements.txt
-    ├── README.md              # Details zu RSS, Umgebungsvariablen, Topics
-    └── .env.example
+    ├── requirements-dev.txt
+    └── README.md              # Details zu RSS, Umgebungsvariablen, Topics
 ```
 
 ## Fehlersuche

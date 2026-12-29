@@ -374,6 +374,7 @@ class SearchIndex:
         self._index_mtime: float | None = None
         self._jobs_mtime: float | None = None
         self._db_sig: tuple[float, float] | None = None
+        self._db_search_rev: str | None = None
         self._topics: dict[int, dict[str, Any]] = {}
         self._vods_by_topic: dict[int, list[dict[str, Any]]] = {}
         self._all_vods: list[dict[str, Any]] = []
@@ -463,6 +464,25 @@ class SearchIndex:
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
             conn.row_factory = sqlite3.Row
+
+            # Schneller Revisions-Check: ueberspringt Full-Reload bei nicht-suchrelevanten Writes
+            # (z. B. Sessions oder RSS-State in derselben state.db).
+            search_rev: str | None = None
+            try:
+                rev_row = conn.execute(
+                    "SELECT value FROM schema_meta WHERE key = 'search_rev'"
+                ).fetchone()
+                if rev_row is not None:
+                    search_rev = str(rev_row["value"])
+            except sqlite3.OperationalError:
+                search_rev = None
+
+            if (
+                self._source == "sqlite"
+                and search_rev is not None
+                and search_rev == self._db_search_rev
+            ):
+                return True
 
             # 1. Topics
             topic_rows = conn.execute(
@@ -628,6 +648,7 @@ class SearchIndex:
                 total,
                 fts_available,
             )
+            self._db_search_rev = search_rev
             return True
         except Exception as exc:
             logger.warning("Konnte SQLite-Index %s nicht lesen (Fallback auf Dateien): %s", db_path, exc)
@@ -1618,10 +1639,55 @@ async def _on_cleanup(app: web.Application) -> None:
             pass
 
 
-async def handle_index(request: web.Request) -> web.Response:
-    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+_INDEX_HTML_CACHE: dict[str, Any] = {"mtime": None, "public_url": None, "pages": {}}
+
+
+def _render_index_html(base_prefix: str = "") -> str:
+    index_path = STATIC_DIR / "index.html"
+    try:
+        mtime = index_path.stat().st_mtime
+    except OSError:
+        mtime = None
+    if _INDEX_HTML_CACHE["mtime"] != mtime or _INDEX_HTML_CACHE["public_url"] != PUBLIC_SEARCH_URL:
+        _INDEX_HTML_CACHE["mtime"] = mtime
+        _INDEX_HTML_CACHE["public_url"] = PUBLIC_SEARCH_URL
+        _INDEX_HTML_CACHE["pages"] = {}
+    cached = _INDEX_HTML_CACHE["pages"].get(base_prefix)
+    if cached is not None:
+        return cached
+    page = index_path.read_text(encoding="utf-8")
     page = page.replace("__PUBLIC_SEARCH_URL__", html.escape(PUBLIC_SEARCH_URL, quote=True))
-    return web.Response(text=page, content_type="text/html", charset="utf-8")
+    page = page.replace("__BASE_PREFIX__", base_prefix)
+    _INDEX_HTML_CACHE["pages"][base_prefix] = page
+    return page
+
+
+@web.middleware
+async def _security_headers_middleware(request: web.Request, handler):
+    response = await handler(request)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        req_path = getattr(request, "path", "") or ""
+        if req_path.startswith("/static/") or req_path.startswith("/search/static/"):
+            headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
+async def handle_index(request: web.Request) -> web.Response:
+    req_path = getattr(request, "path", "") or ""
+    base_prefix = "/search" if req_path.startswith("/search") else ""
+    return web.Response(text=_render_index_html(base_prefix), content_type="text/html", charset="utf-8")
+
+
+async def handle_styles_css(request: web.Request) -> web.FileResponse:
+    return web.FileResponse(STATIC_DIR / "styles.css")
+
+
+async def handle_app_js(request: web.Request) -> web.FileResponse:
+    return web.FileResponse(STATIC_DIR / "app.js")
 
 
 async def handle_share_image(request: web.Request) -> web.FileResponse:
@@ -1801,12 +1867,16 @@ async def handle_health(request: web.Request) -> web.Response:
 
 
 def create_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[_security_headers_middleware])
     app.router.add_get("/", handle_index)
     app.router.add_get("/search", handle_index)
     app.router.add_get("/search/", handle_index)
     app.router.add_get("/share.png", handle_share_image)
     app.router.add_get("/search/share.png", handle_share_image)
+    app.router.add_get("/static/styles.css", handle_styles_css)
+    app.router.add_get("/search/static/styles.css", handle_styles_css)
+    app.router.add_get("/static/app.js", handle_app_js)
+    app.router.add_get("/search/static/app.js", handle_app_js)
     app.router.add_get("/api/search", handle_search)
     app.router.add_get("/search/api/search", handle_search)
     app.router.add_get("/api/vods", handle_vod_search)

@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import glob
 import math
 import shutil
@@ -43,6 +44,19 @@ from cross_source_dedup import (
     read_recent_vod_index_jsonl,
 )
 import archive_maintenance as archive_maint
+from archive_routes import make_archive_handlers, register_archive_routes
+from topic_routes import (
+    build_topics_payload as _build_topics_payload,
+    choose_topic_display_name,
+    count_mapped_topics as _count_mapped_topics,
+    find_alias as _find_alias,
+    make_topic_handlers,
+    parse_topic_id,
+    register_topic_routes,
+    resolve_topic_chat as _resolve_topic_chat,
+    topic_chat_ids as _topic_chat_ids,
+    validate_topic_name,
+)
 from streamrecorder_poller import StreamrecorderPoller
 from telegram_reports import (
     DigestScheduler,
@@ -53,6 +67,7 @@ from telegram_reports import (
 )
 from auth_utils import (
     build_topic_link,
+    is_same_origin_request,
     parse_n8n_webhooks,
     read_netscape_cookie_header as _read_netscape_cookie_header,
     verify_internal_token,
@@ -252,7 +267,9 @@ class BotState:
         self.history: collections.deque = collections.deque(maxlen=30)
         self.log_buffer: collections.deque = collections.deque(maxlen=60)
         self.pending_auth: dict = {}
+        self.auth_rate_limit: dict[str, list[float]] = {}
         self.active_sessions: dict = {}
+        self.http_session: ClientSession | None = None
         self.n8n_last_trigger: dict[str, float] = {}
         self.job_running: set[str] = set()
         self.job_events: dict[str, asyncio.Event] = {}
@@ -2289,7 +2306,7 @@ async def handle_digest_send(request):
 
 
 async def handle_streamrecorder_cookie(request):
-    if not is_internal_authorized(request):
+    if not verify_internal_token(request.headers, INTERNAL_API_TOKEN, require_token=True):
         return web.json_response({"error": "Unauthorized"}, status=401)
     account = (request.query.get("account") or "").strip().lower()
     if account not in STREAMRECORDER_COOKIE_FILES:
@@ -2453,8 +2470,10 @@ async def handle_n8n_run(request):
     now = time.time()
     results = []
     timeout = ClientTimeout(total=N8N_WEBHOOK_TIMEOUT)
-
-    async with ClientSession(timeout=timeout) as session:
+    shared_session = state.http_session
+    owns_session = shared_session is None or getattr(shared_session, "closed", False)
+    session = ClientSession(timeout=timeout) if owns_session else shared_session
+    try:
         for target in targets:
             last = state.n8n_last_trigger.get(target, 0.0)
             if N8N_TRIGGER_COOLDOWN and (now - last) < N8N_TRIGGER_COOLDOWN:
@@ -2462,7 +2481,7 @@ async def handle_n8n_run(request):
                 continue
             state.n8n_last_trigger[target] = now
             try:
-                async with session.post(N8N_WEBHOOKS[target]) as resp:
+                async with session.post(N8N_WEBHOOKS[target], timeout=timeout) as resp:
                     body = await resp.text()
                     ok = resp.status < 400
                     logger.info(f"n8n-Workflow '{target}' gestartet (HTTP {resp.status})")
@@ -2478,6 +2497,9 @@ async def handle_n8n_run(request):
             except Exception as exc:
                 logger.warning(f"n8n-Workflow '{target}' fehlgeschlagen: {exc}")
                 results.append({"name": target, "ok": False, "status": "error"})
+    finally:
+        if owns_session:
+            await session.close()
 
     started = [r for r in results if r["ok"]]
     if not started:
@@ -2787,294 +2809,44 @@ def get_authed_session(request):
 
 def count_mapped_topics() -> int:
     """Anzahl eindeutiger Topic-IDs über alle Chats im Cache."""
-    topic_ids = set()
-    for chat_topics in topic_manager.cache.values():
-        if isinstance(chat_topics, dict):
-            topic_ids.update(
-                tid for tid in chat_topics.values()
-                if isinstance(tid, int) and not isinstance(tid, bool)
-            )
-    return len(topic_ids)
+    return _count_mapped_topics(topic_manager)
 
 
-# --- Topic-Verwaltung ---
+# --- Topic-Verwaltung (ausgelagert in topic_routes.py) ---
 
 def _json_error(message: str, status: int = 400):
     return web.json_response({"error": message}, status=status)
 
 
 def topic_chat_ids() -> list[str]:
-    chats = [
-        str(key) for key, value in topic_manager.cache.items()
-        if isinstance(value, dict)
-    ]
-    configured = str(DEFAULT_FORUM_CHAT_ID).strip() if DEFAULT_FORUM_CHAT_ID else ""
-    if configured and configured not in chats:
-        chats.insert(0, configured)
-    return chats
+    return _topic_chat_ids(topic_manager, DEFAULT_FORUM_CHAT_ID)
 
 
 def resolve_topic_chat(raw=None) -> str:
-    configured = str(DEFAULT_FORUM_CHAT_ID).strip() if DEFAULT_FORUM_CHAT_ID else ""
-    candidate = str(raw).strip() if raw not in (None, "") else ""
-    chats = topic_chat_ids()
-    if candidate:
-        if candidate in chats or candidate == configured:
-            return candidate
-        raise ValueError("Unbekannter Chat.")
-    if configured:
-        return configured
-    if chats:
-        return chats[0]
-    raise ValueError("Kein Forum-Chat konfiguriert.")
-
-
-def validate_topic_name(value) -> str:
-    name = str(value or "").strip()
-    if not name:
-        raise ValueError("Name darf nicht leer sein.")
-    if len(name) > 128:
-        raise ValueError("Name ist zu lang (max. 128 Zeichen).")
-    return name
+    return _resolve_topic_chat(topic_manager, DEFAULT_FORUM_CHAT_ID, raw)
 
 
 def find_alias(chat_id: str, name: str) -> str | None:
-    """Sucht einen Alias case-insensitiv (wie das Smart-Matching des Bots)."""
-    target = str(name or "").strip().casefold()
-    for alias in topic_manager.list_topics(chat_id):
-        if alias.strip().casefold() == target:
-            return alias
-    return None
-
-
-def parse_topic_id(value) -> int:
-    if isinstance(value, bool):
-        raise ValueError("Topic-ID muss eine positive Ganzzahl sein.")
-    if isinstance(value, int):
-        topic_id = value
-    else:
-        text = str(value or "").strip()
-        if not text.isdigit():
-            raise ValueError("Topic-ID muss eine positive Ganzzahl sein.")
-        topic_id = int(text)
-    if topic_id <= 0:
-        raise ValueError("Topic-ID muss eine positive Ganzzahl sein.")
-    return topic_id
-
-
-def choose_topic_display_name(aliases: list[str]) -> str:
-    """Wählt einen möglichst lesbaren Alias als Anzeigenamen der Gruppe."""
-    def score(alias: str) -> int:
-        points = 0
-        if not alias.startswith('@'):
-            points += 2
-        if not alias.startswith('_'):
-            points += 1
-        if not alias.isdigit():
-            points += 2
-        if ' ' in alias:
-            points += 1
-        if any(ch.isupper() for ch in alias):
-            points += 1
-        if '.' in alias:
-            points -= 1
-        return points
-
-    return sorted(aliases, key=lambda a: (-score(a), len(a), a.lower()))[0]
+    return _find_alias(topic_manager, chat_id, name)
 
 
 def build_topics_payload(chat_id: str) -> dict:
-    groups: dict[int, list[str]] = {}
-    for alias, topic_id in topic_manager.list_topics(chat_id).items():
-        groups.setdefault(topic_id, []).append(alias)
-
-    topics = []
-    for topic_id, aliases in groups.items():
-        aliases = sorted(aliases, key=lambda a: a.lower())
-        topic_link = build_topic_link(TELEGRAM_CHANNEL_USERNAME, chat_id, topic_id)
-        topics.append({
-            "topic_id": topic_id,
-            "name": choose_topic_display_name(aliases),
-            "aliases": aliases,
-            "link": topic_link,
-        })
-    topics.sort(key=lambda row: row["name"].lower())
-
-    return {
-        "chat_id": chat_id,
-        "chats": topic_chat_ids(),
-        "forum_chat_id": str(DEFAULT_FORUM_CHAT_ID).strip() if DEFAULT_FORUM_CHAT_ID else "",
-        "topics": topics,
-        "alias_count": sum(len(row["aliases"]) for row in topics),
-    }
-
-
-async def handle_topics_page(request):
-    if not get_authed_session(request):
-        raise web.HTTPFound('/voduploader')
-    return web.Response(text=TOPICS_HTML, content_type='text/html')
-
-
-async def handle_topics_list(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    try:
-        chat_id = resolve_topic_chat(request.query.get('chat_id'))
-    except ValueError as exc:
-        return _json_error(str(exc))
-    return web.json_response(build_topics_payload(chat_id))
-
-
-async def handle_topic_create(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    try:
-        data = await request.json()
-    except Exception:
-        return _json_error("Ungültige Anfrage.")
-    if not isinstance(data, dict):
-        return _json_error("JSON-Objekt erwartet.")
-
-    try:
-        chat_id = resolve_topic_chat(data.get('chat_id'))
-        name = validate_topic_name(data.get('name'))
-        create_raw = data.get('create')
-        create_in_telegram = (
-            create_raw is True or str(create_raw).strip().lower() in ('true', '1', 'yes')
-        )
-
-        existing_alias = find_alias(chat_id, name)
-        existing_topic_id = (
-            topic_manager.list_topics(chat_id).get(existing_alias)
-            if existing_alias is not None else None
-        )
-
-        if create_in_telegram:
-            if existing_alias is not None:
-                return _json_error(
-                    f"Der Name '{existing_alias}' existiert bereits "
-                    f"(Topic {existing_topic_id}). Bitte einen anderen Namen wählen.",
-                    409,
-                )
-            if not state.telegram_client:
-                return _json_error("Telegram-Client ist noch nicht verbunden.", 503)
-            topic_id = await topic_manager.create_topic(
-                state.telegram_client, chat_id, name
-            )
-        else:
-            topic_id = parse_topic_id(data.get('topic_id'))
-            if existing_alias is not None and existing_topic_id != topic_id:
-                return _json_error(
-                    f"Der Name '{existing_alias}' ist bereits dem Topic "
-                    f"{existing_topic_id} zugeordnet.",
-                    409,
-                )
-            topic_manager.add_alias(chat_id, name, topic_id)
-    except ValueError as exc:
-        return _json_error(str(exc))
-    except Exception as exc:
-        logger.error(f"Topic konnte nicht erstellt werden: {exc}", exc_info=True)
-        return _json_error(f"Topic konnte nicht erstellt werden: {exc}", 502)
-
-    logger.info(f"Topic-Verwaltung: '{name}' -> Topic {topic_id} hinzugefügt.")
-    return web.json_response({"status": "ok", "topic_id": topic_id})
-
-
-async def handle_topic_update(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    try:
-        data = await request.json()
-    except Exception:
-        return _json_error("Ungültige Anfrage.")
-    if not isinstance(data, dict):
-        return _json_error("JSON-Objekt erwartet.")
-
-    try:
-        chat_id = resolve_topic_chat(data.get('chat_id'))
-        old_topic_id = parse_topic_id(data.get('topic_id'))
-        new_topic_id = parse_topic_id(data.get('new_topic_id'))
-    except ValueError as exc:
-        return _json_error(str(exc))
-
-    existing_ids = set(topic_manager.list_topics(chat_id).values())
-    if old_topic_id not in existing_ids:
-        return _json_error("Topic nicht gefunden.", 404)
-    if new_topic_id != old_topic_id and new_topic_id in existing_ids:
-        return _json_error(
-            f"Topic-ID {new_topic_id} existiert bereits. Bitte zuerst die andere Gruppe löschen.",
-            409,
-        )
-
-    changed = topic_manager.remap_topic(chat_id, old_topic_id, new_topic_id)
-    logger.info(
-        f"Topic-Verwaltung: Topic {old_topic_id} -> {new_topic_id} "
-        f"({changed} Alias(e) aktualisiert)."
+    return _build_topics_payload(
+        topic_manager,
+        DEFAULT_FORUM_CHAT_ID,
+        TELEGRAM_CHANNEL_USERNAME,
+        chat_id,
     )
-    return web.json_response({"status": "ok", "changed": changed})
 
 
-async def handle_topic_delete(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    try:
-        chat_id = resolve_topic_chat(request.query.get('chat_id'))
-        topic_id = parse_topic_id(request.query.get('topic_id'))
-    except ValueError as exc:
-        return _json_error(str(exc))
-
-    removed = topic_manager.delete_topic(chat_id, topic_id)
-    if not removed:
-        return _json_error("Topic nicht gefunden.", 404)
-    logger.info(f"Topic-Verwaltung: Topic {topic_id} mit {removed} Alias(en) gelöscht.")
-    return web.json_response({"status": "ok", "removed": removed})
-
-
-async def handle_topic_alias_create(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    try:
-        data = await request.json()
-    except Exception:
-        return _json_error("Ungültige Anfrage.")
-    if not isinstance(data, dict):
-        return _json_error("JSON-Objekt erwartet.")
-
-    try:
-        chat_id = resolve_topic_chat(data.get('chat_id'))
-        name = validate_topic_name(data.get('name'))
-        topic_id = parse_topic_id(data.get('topic_id'))
-    except ValueError as exc:
-        return _json_error(str(exc))
-
-    existing_alias = find_alias(chat_id, name)
-    existing = (
-        topic_manager.list_topics(chat_id).get(existing_alias)
-        if existing_alias is not None else None
-    )
-    if existing is not None and existing != topic_id:
-        return _json_error(
-            f"Der Name '{existing_alias}' ist bereits dem Topic {existing} zugeordnet.",
-            409,
-        )
-    topic_manager.add_alias(chat_id, name, topic_id)
-    logger.info(f"Topic-Verwaltung: Alias '{name}' -> Topic {topic_id} hinzugefügt.")
-    return web.json_response({"status": "ok"})
-
-
-async def handle_topic_alias_delete(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    try:
-        chat_id = resolve_topic_chat(request.query.get('chat_id'))
-        name = validate_topic_name(request.query.get('name'))
-    except ValueError as exc:
-        return _json_error(str(exc))
-
-    if not topic_manager.remove_alias(chat_id, name):
-        return _json_error("Alias nicht gefunden.", 404)
-    logger.info(f"Topic-Verwaltung: Alias '{name}' entfernt.")
-    return web.json_response({"status": "ok"})
+_topic_handlers = make_topic_handlers(sys.modules[__name__])
+handle_topics_page = _topic_handlers["handle_topics_page"]
+handle_topics_list = _topic_handlers["handle_topics_list"]
+handle_topic_create = _topic_handlers["handle_topic_create"]
+handle_topic_update = _topic_handlers["handle_topic_update"]
+handle_topic_delete = _topic_handlers["handle_topic_delete"]
+handle_topic_alias_create = _topic_handlers["handle_topic_alias_create"]
+handle_topic_alias_delete = _topic_handlers["handle_topic_alias_delete"]
 
 
 async def handle_dashboard_page(request):
@@ -3083,18 +2855,49 @@ async def handle_dashboard_page(request):
         return web.Response(text=DASHBOARD_HTML, content_type='text/html', headers=headers)
     return web.Response(text=LOGIN_HTML, content_type='text/html', headers=headers)
 
+AUTH_RATE_LIMIT_WINDOW_SECONDS = 60
+AUTH_RATE_LIMIT_MAX_REQUESTS = 10
+MAX_PENDING_AUTH_TOKENS = 200
+
+
+def _client_ip(request) -> str:
+    fwd = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    return str(getattr(request, "remote", None) or "unknown")
+
+
 async def handle_auth_request(request):
-    token = secrets.token_hex(12)
-    state.pending_auth[token] = {
-        "status": "pending",
-        "created_at": time.time(),
-        "user": ""
-    }
-    # Aufräumen von Tokens älter als 10 Minuten
     now = time.time()
+    client_ip = _client_ip(request)
+    recent = [
+        ts for ts in state.auth_rate_limit.get(client_ip, [])
+        if now - ts < AUTH_RATE_LIMIT_WINDOW_SECONDS
+    ]
+    if len(recent) >= AUTH_RATE_LIMIT_MAX_REQUESTS:
+        state.auth_rate_limit[client_ip] = recent
+        return web.json_response({"error": "Too many login requests"}, status=429)
+    recent.append(now)
+    state.auth_rate_limit[client_ip] = recent
+
+    # Aufräumen von Tokens älter als 10 Minuten und harte Obergrenze durchsetzen
     for t in list(state.pending_auth.keys()):
         if now - state.pending_auth[t].get("created_at", 0) > 600:
             del state.pending_auth[t]
+    if len(state.pending_auth) >= MAX_PENDING_AUTH_TOKENS:
+        oldest_tokens = sorted(
+            state.pending_auth.items(),
+            key=lambda item: float(item[1].get("created_at", 0)),
+        )
+        for old_token, _ in oldest_tokens[: len(state.pending_auth) - MAX_PENDING_AUTH_TOKENS + 1]:
+            state.pending_auth.pop(old_token, None)
+
+    token = secrets.token_hex(12)
+    state.pending_auth[token] = {
+        "status": "pending",
+        "created_at": now,
+        "user": ""
+    }
 
     deep_link = f"https://t.me/{state.bot_username}?start=login_{token}" if state.bot_username else f"https://t.me/?start=login_{token}"
     return web.json_response({
@@ -3279,6 +3082,12 @@ async def job_worker_loop():
 
 
 async def on_startup(app):
+    if not INTERNAL_API_TOKEN:
+        logger.warning(
+            "INTERNAL_API_TOKEN ist nicht gesetzt! Interne Endpunkte (/upload, /rss/*) "
+            "laufen ohne Token-Auth; /cookies/streamrecorder bleibt gesperrt."
+        )
+    state.http_session = ClientSession()
     state.configure_persistence(STATE_DIR, db=STATE_DB)
     state.job_wakeup = asyncio.Event()
     session_dir = os.path.dirname(BOT_SESSION_FILE)
@@ -3561,278 +3370,48 @@ async def on_cleanup(app):
     if state.telegram_client:
         await state.telegram_client.disconnect()
         logger.info("Telegram Bot Client getrennt.")
+    if state.http_session and not getattr(state.http_session, "closed", False):
+        await state.http_session.close()
+        state.http_session = None
     if STATE_DB is not None:
         STATE_DB.close()
         logger.info("SQLite StateDB geschlossen.")
 
 @web.middleware
 async def _static_no_cache_middleware(request, handler):
+    if (
+        getattr(request, "method", "GET") in ("POST", "PUT", "PATCH", "DELETE")
+        and request.path.startswith("/voduploader/")
+        and request.path != "/voduploader/api/auth/request"
+        and request.cookies.get("vod_session")
+        and not is_same_origin_request(request.headers)
+    ):
+        return web.json_response({"error": "Cross-origin request blocked"}, status=403)
+
     response = await handler(request)
-    if request.path.startswith("/voduploader/static/"):
-        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "DENY")
+        headers.setdefault("Referrer-Policy", "same-origin")
+        if request.path.startswith("/voduploader/static/"):
+            headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
 
-# ---------------------------------------------------------------- Archiv-Pflege (#17)
+# ---------------------------------------------------------------- Archiv-Pflege (#17, ausgelagert in archive_routes.py)
 
-_archive_scan_task: asyncio.Task | None = None
-_archive_scan_state: dict = {
-    "running": False,
-    "started_at": None,
-    "finished_at": None,
-    "last_error": None,
-    "last_result": None,
-}
-
-
-def _require_state_db():
-    if STATE_DB is None:
-        return None, _json_error("SQLite-Backend nicht aktiv.", 400)
-    return STATE_DB, None
-
-
-async def handle_archive_page(request):
-    if not get_authed_session(request):
-        raise web.HTTPFound('/voduploader')
-    return web.Response(text=ARCHIVE_HTML, content_type='text/html')
-
-
-async def handle_archive_duplicates_status(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    last_meta = archive_maint.get_last_scan_meta(db)
-    return web.json_response({
-        "running": bool(_archive_scan_state["running"]),
-        "started_at": _archive_scan_state["started_at"],
-        "finished_at": _archive_scan_state["finished_at"] or (last_meta.get("finished_at") if last_meta else None),
-        "last_error": _archive_scan_state["last_error"],
-        "last_result": _archive_scan_state["last_result"] or last_meta,
-    })
-
-
-async def _run_archive_dup_scan(
-    db,
-    *,
-    cross_source_only: bool,
-    window_hours: float,
-    duration_tolerance_sec: float,
-    size_tolerance_pct: float,
-):
-    _archive_scan_state["running"] = True
-    _archive_scan_state["started_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    _archive_scan_state["last_error"] = None
-    try:
-        res = await asyncio.to_thread(
-            archive_maint.scan_duplicates,
-            db,
-            cross_source_only=cross_source_only,
-            window_hours=window_hours,
-            duration_tolerance_sec=duration_tolerance_sec,
-            size_tolerance_pct=size_tolerance_pct,
-            channel_username=TELEGRAM_CHANNEL_USERNAME,
-        )
-        _archive_scan_state["last_result"] = res
-        _archive_scan_state["finished_at"] = res.get("finished_at")
-        logger.info(
-            "Archiv-Duplikat-Scan abgeschlossen: %d VODs, %d Paare (%d Cross-Source).",
-            res["scanned_vods"],
-            res["total_pairs"],
-            res["cross_source_pairs"],
-        )
-    except Exception as exc:
-        _archive_scan_state["last_error"] = str(exc)
-        logger.exception("Archiv-Duplikat-Scan fehlgeschlagen: %s", exc)
-    finally:
-        _archive_scan_state["running"] = False
-
-
-async def handle_archive_duplicates_scan(request):
-    global _archive_scan_task
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    if _archive_scan_state["running"]:
-        return _json_error("Scan läuft bereits.", 409)
-    try:
-        body = await request.json() if request.can_read_body else {}
-    except Exception:
-        body = {}
-    if not isinstance(body, dict):
-        body = {}
-    cross_only = bool(body.get("cross_source_only", True))
-    try:
-        window_hours = max(1.0, min(168.0, float(body.get("window_hours", 24))))
-        dur_tol = max(15.0, min(1800.0, float(body.get("duration_tolerance_sec", 120))))
-        sz_tol = max(1.0, min(50.0, float(body.get("size_tolerance_pct", 10))))
-    except (TypeError, ValueError):
-        return _json_error("Ungültige Scan-Parameter.", 400)
-
-    _archive_scan_task = asyncio.create_task(
-        _run_archive_dup_scan(
-            db,
-            cross_source_only=cross_only,
-            window_hours=window_hours,
-            duration_tolerance_sec=dur_tol,
-            size_tolerance_pct=sz_tol,
-        )
-    )
-    return web.json_response({"started": True, "cross_source_only": cross_only}, status=202)
-
-
-async def handle_archive_duplicates_list(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    scope = (request.query.get("scope") or "cross").strip().lower()
-    if scope not in ("cross", "all"):
-        scope = "cross"
-    status = (request.query.get("status") or "open").strip().lower()
-    if status not in ("open", "ignored", "resolved", "all"):
-        status = "open"
-    try:
-        offset = max(0, int(request.query.get("offset", "0")))
-        limit = max(1, min(200, int(request.query.get("limit", "50"))))
-    except ValueError:
-        return _json_error("Ungültige Pagination-Parameter.", 400)
-    data = await asyncio.to_thread(
-        archive_maint.list_duplicates,
-        db,
-        scope=scope,
-        status=status,
-        offset=offset,
-        limit=limit,
-    )
-    return web.json_response(data)
-
-
-async def handle_archive_duplicate_ignore(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    try:
-        pair_id = int(request.match_info.get("id", "0"))
-    except ValueError:
-        return _json_error("Ungültige Paar-ID.", 400)
-    ok = await asyncio.to_thread(archive_maint.set_duplicate_status, db, pair_id, "ignored")
-    if not ok:
-        return _json_error("Paar nicht gefunden.", 404)
-    return web.json_response({"ok": True, "id": pair_id, "status": "ignored"})
-
-
-async def handle_archive_duplicate_remove(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    try:
-        pair_id = int(request.match_info.get("id", "0"))
-    except ValueError:
-        return _json_error("Ungültige Paar-ID.", 400)
-    try:
-        body = await request.json()
-    except Exception:
-        return _json_error("Ungültige Anfrage.", 400)
-    side = str((body or {}).get("side") or "").strip().lower()
-    delete_tg = bool((body or {}).get("delete_telegram", False))
-    if side not in ("a", "b"):
-        return _json_error("side muss 'a' oder 'b' sein.", 400)
-    pair = await asyncio.to_thread(archive_maint.get_duplicate_pair, db, pair_id)
-    if not pair:
-        return _json_error("Paar nicht gefunden.", 404)
-    target = pair[side]
-    tid = int(target.get("topic_id") or 0)
-    mid = int(target.get("message_id") or 0)
-    msg_ids = target.get("message_ids") or ([mid] if mid > 0 else [])
-
-    tg_deleted = 0
-    tg_error = None
-    if delete_tg:
-        client = state.telegram_client
-        chat_ref = str(target.get("forum_chat_id") or DEFAULT_FORUM_CHAT_ID or "").strip()
-        if not client or not chat_ref or not msg_ids:
-            tg_error = "Telegram-Client oder Ziel-Chat nicht verfügbar."
-        else:
-            try:
-                peer = int(chat_ref) if chat_ref.lstrip("-").isdigit() else chat_ref
-                await client.delete_messages(peer, [int(m) for m in msg_ids])
-                tg_deleted = len(msg_ids)
-            except Exception as exc:
-                tg_error = str(exc)
-                logger.warning("Konnte Telegram-Nachrichten %s in %s nicht löschen: %s", msg_ids, chat_ref, exc)
-
-    res = await asyncio.to_thread(archive_maint.remove_vod_from_index, db, tid, mid)
-    return web.json_response({
-        "ok": True,
-        "id": pair_id,
-        "side": side,
-        "deleted_vods": res["deleted_vods"],
-        "resolved_pairs": res["resolved_pairs"],
-        "telegram_deleted": tg_deleted,
-        "telegram_error": tg_error,
-    })
-
-
-async def handle_archive_unmapped_list(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    try:
-        chat_id = resolve_topic_chat(request.query.get("chat_id"))
-        limit = max(1, min(300, int(request.query.get("limit", "100"))))
-    except ValueError as exc:
-        return _json_error(str(exc), 400)
-    data = await asyncio.to_thread(
-        archive_maint.list_unmapped_streamers,
-        db,
-        chat_id,
-        limit=limit,
-        channel_username=TELEGRAM_CHANNEL_USERNAME,
-    )
-    topics = await asyncio.to_thread(archive_maint.list_topics_for_dropdown, db, chat_id)
-    data["chat_id"] = chat_id
-    data["topics"] = topics
-    return web.json_response(data)
-
-
-async def handle_archive_unmapped_map(request):
-    if not get_authed_session(request):
-        return _json_error("Unauthorized", 401)
-    db, err = _require_state_db()
-    if err:
-        return err
-    try:
-        body = await request.json()
-    except Exception:
-        return _json_error("Ungültige Anfrage.", 400)
-    alias = str((body or {}).get("alias") or "").strip()
-    try:
-        topic_id = int((body or {}).get("topic_id") or 0)
-        chat_id = resolve_topic_chat((body or {}).get("chat_id"))
-    except (TypeError, ValueError) as exc:
-        return _json_error(str(exc), 400)
-    if not alias or topic_id <= 0:
-        return _json_error("alias und positive topic_id erforderlich.", 400)
-    res = await asyncio.to_thread(
-        archive_maint.map_unmapped_alias,
-        db,
-        chat_id,
-        alias,
-        topic_id,
-        topic_manager=topic_manager,
-    )
-    return web.json_response({"ok": True, **res})
+_archive_handlers = make_archive_handlers(sys.modules[__name__])
+_archive_scan_state = _archive_handlers["scan_state"]
+_run_archive_dup_scan = _archive_handlers["_run_archive_dup_scan"]
+handle_archive_page = _archive_handlers["handle_archive_page"]
+handle_archive_duplicates_status = _archive_handlers["handle_archive_duplicates_status"]
+handle_archive_duplicates_scan = _archive_handlers["handle_archive_duplicates_scan"]
+handle_archive_duplicates_list = _archive_handlers["handle_archive_duplicates_list"]
+handle_archive_duplicate_ignore = _archive_handlers["handle_archive_duplicate_ignore"]
+handle_archive_duplicate_remove = _archive_handlers["handle_archive_duplicate_remove"]
+handle_archive_unmapped_list = _archive_handlers["handle_archive_unmapped_list"]
+handle_archive_unmapped_map = _archive_handlers["handle_archive_unmapped_map"]
 
 
 def create_app():
@@ -3890,26 +3469,9 @@ def create_app():
     app.router.add_post('/voduploader/api/cookies/accounts', handle_cookies_account_add)
     app.router.add_delete('/voduploader/api/cookies/accounts', handle_cookies_account_delete)
 
-    # Topic-Verwaltung
-    app.router.add_get('/voduploader/topics', handle_topics_page)
-    app.router.add_get('/voduploader/topics/', handle_topics_page)
-    app.router.add_get('/voduploader/api/topics', handle_topics_list)
-    app.router.add_post('/voduploader/api/topics', handle_topic_create)
-    app.router.add_patch('/voduploader/api/topics', handle_topic_update)
-    app.router.add_delete('/voduploader/api/topics', handle_topic_delete)
-    app.router.add_post('/voduploader/api/topics/alias', handle_topic_alias_create)
-    app.router.add_delete('/voduploader/api/topics/alias', handle_topic_alias_delete)
-
-    # Archiv-Pflege (#17: Duplikat-Scanner & Unmapped-Zuordnung)
-    app.router.add_get('/voduploader/archive', handle_archive_page)
-    app.router.add_get('/voduploader/archive/', handle_archive_page)
-    app.router.add_get('/voduploader/api/archive/duplicates/status', handle_archive_duplicates_status)
-    app.router.add_post('/voduploader/api/archive/duplicates/scan', handle_archive_duplicates_scan)
-    app.router.add_get('/voduploader/api/archive/duplicates', handle_archive_duplicates_list)
-    app.router.add_post('/voduploader/api/archive/duplicates/{id}/ignore', handle_archive_duplicate_ignore)
-    app.router.add_post('/voduploader/api/archive/duplicates/{id}/remove', handle_archive_duplicate_remove)
-    app.router.add_get('/voduploader/api/archive/unmapped', handle_archive_unmapped_list)
-    app.router.add_post('/voduploader/api/archive/unmapped/map', handle_archive_unmapped_map)
+    # Topic-Verwaltung & Archiv-Pflege (ausgelagert in topic_routes.py / archive_routes.py)
+    register_topic_routes(app, _topic_handlers)
+    register_archive_routes(app, _archive_handlers)
 
     # Einstellungen (schema-basiert, erweiterbar)
     app.router.add_get('/voduploader/settings', handle_settings_page)

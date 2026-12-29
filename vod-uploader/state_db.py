@@ -1,4 +1,4 @@
-"""Gemeinsamer SQLite-State-Store (WAL-Modus) fuer vod_uploader (Phase C).
+"""Gemeinsamer SQLite-State-Store (DELETE-Journal-Modus) fuer vod_uploader (Phase C).
 
 Buendelt Job-Queue, abgeschlossene Jobs, VOD-Suchindex, RSS-State,
 Dashboard-Sessions, Abbruch-Marker und Topic-Cache transaktional in einer
@@ -23,7 +23,7 @@ def _utcnow() -> str:
 
 
 class StateDB:
-    """Thread-sicherer SQLite-Store mit WAL-Modus und atomaren Transaktionen."""
+    """Thread-sicherer SQLite-Store mit atomaren Transaktionen."""
 
     def __init__(self, db_path: str) -> None:
         self.db_path = os.path.abspath(db_path)
@@ -253,6 +253,23 @@ class StateDB:
             "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
         )
+        self._conn.execute(
+            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('search_rev', '1')"
+        )
+        # Such-Revisionszaehler: nur relevante Tabellen fuer topic-search erhoehen search_rev,
+        # damit Sessions/RSS-Polls keine unnoetigen Full-Reloads in topic-search ausloesen.
+        for tbl in ("vod_index", "topics", "topic_meta", "jobs"):
+            for op in ("INSERT", "UPDATE", "DELETE"):
+                self._conn.execute(
+                    f"""
+                    CREATE TRIGGER IF NOT EXISTS trg_search_rev_{tbl}_{op.lower()}
+                    AFTER {op} ON {tbl} BEGIN
+                        UPDATE schema_meta
+                        SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+                        WHERE key = 'search_rev';
+                    END;
+                    """
+                )
         self._conn.commit()
 
     def close(self) -> None:

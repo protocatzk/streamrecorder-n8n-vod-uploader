@@ -49,11 +49,13 @@ def install_dependency_stubs() -> None:
         aiohttp_mod = types.ModuleType("aiohttp")
 
         class _FakeResponse:
-            def __init__(self, body=None, status=200, text=None, content_type=None):
+            def __init__(self, body=None, status=200, text=None, content_type=None, headers=None, path=None):
                 self.body = body
                 self.status = status
                 self.text = text
                 self.content_type = content_type
+                self.headers = dict(headers or {})
+                self.path = path
                 self.cookies = {}
 
             def set_cookie(self, name, value, **kwargs):
@@ -63,10 +65,15 @@ def install_dependency_stubs() -> None:
                 self.cookies.pop(name, None)
 
         web_mod = types.ModuleType("aiohttp.web")
-        web_mod.Response = lambda text="", status=200, content_type=None, **kw: _FakeResponse(
-            text=text, status=status, content_type=content_type
+        web_mod.Response = lambda text="", status=200, content_type=None, headers=None, **kw: _FakeResponse(
+            text=text, status=status, content_type=content_type, headers=headers
         )
-        web_mod.json_response = lambda data, status=200, **kw: _FakeResponse(body=data, status=status)
+        web_mod.FileResponse = lambda path, status=200, headers=None, **kw: _FakeResponse(
+            path=path, status=status, headers=headers
+        )
+        web_mod.json_response = lambda data, status=200, headers=None, **kw: _FakeResponse(
+            body=data, status=status, headers=headers
+        )
         web_mod.StreamResponse = object
         web_mod.HTTPFound = type("HTTPFound", (Exception,), {})
 
@@ -166,12 +173,23 @@ def install_dependency_stubs() -> None:
 
 
 class FakeRequest:
-    def __init__(self, payload=None, path="/upload", headers=None, cookies=None, query=None):
+    def __init__(
+        self,
+        payload=None,
+        path="/upload",
+        headers=None,
+        cookies=None,
+        query=None,
+        method="GET",
+        remote="127.0.0.1",
+    ):
         self._payload = payload if payload is not None else {}
         self.path = path
         self.headers = headers or {}
         self.cookies = cookies or {}
         self.query = query or {}
+        self.method = method
+        self.remote = remote
 
     async def json(self):
         return self._payload

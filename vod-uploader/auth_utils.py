@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hmac
+from urllib.parse import urlparse
 
 
-def verify_internal_token(headers, expected_token: str | None) -> bool:
+def verify_internal_token(headers, expected_token: str | None, *, require_token: bool = False) -> bool:
     """Prueft Bearer- oder X-API-Token per constant-time Vergleich."""
     if not expected_token:
-        return True
+        return not require_token
     auth_header = headers.get("Authorization", "")
     token = ""
     if auth_header.lower().startswith("bearer "):
@@ -18,6 +19,28 @@ def verify_internal_token(headers, expected_token: str | None) -> bool:
     if not token:
         return False
     return hmac.compare_digest(token, expected_token)
+
+
+def is_same_origin_request(headers) -> bool:
+    """Einfacher CSRF-Schutz fuer mutierende Dashboard-Requests anhand von Fetch-/Origin-Headern."""
+    sec_fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
+        return False
+
+    origin = (headers.get("Origin") or "").strip()
+    if not origin or origin.lower() == "null":
+        return origin.lower() != "null"
+
+    origin_host = (urlparse(origin).netloc or "").strip().lower()
+    if not origin_host:
+        return False
+
+    fwd_host = (headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
+    req_host = (headers.get("Host") or "").strip().lower()
+    allowed_hosts = {h for h in (fwd_host, req_host) if h}
+    if not allowed_hosts:
+        return True
+    return origin_host in allowed_hosts
 
 
 def parse_n8n_webhooks(raw: str) -> dict[str, str]:
