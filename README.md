@@ -351,27 +351,30 @@ mitgeliefert.
 
 ### Wiederholte Mini-Clips im Telegram-Archiv bereinigen
 
-Im Verzeichnis `vod-uploader` nach dem Deployment zuerst die Vorschau ausführen.
-Die Benutzersession muss Zugriff auf die konfigurierten Channels und das Forum haben.
+Im Verzeichnis `vod-uploader` nach dem Deployment den gesamten Verlauf aller
+konfigurierten Channels und des Forums prüfen. Die Benutzersession muss Zugriff
+auf alle Chats haben. Der vollständige Scan kann bei großen Archiven lange dauern.
 
 ```bash
-docker compose exec vod_uploader python cleanup_mini_parts.py --recording 281275185
+docker compose exec vod_uploader python cleanup_mini_parts.py --all
 ```
 
-Ohne `--recording` prüft die Vorschau alle Aufnahmen der letzten 5000 Nachrichten
-je Chat. Für ältere Nachrichten den Bereich mit `--limit 50000` erweitern.
+Alle erkannten Kopien in einem Durchlauf unwiderruflich löschen (Löschrechte
+und aktiver SQLite-Index erforderlich). Der Befehl prüft den Verlauf erneut.
+
+```bash
+docker compose exec vod_uploader python cleanup_mini_parts.py --all --apply
+```
+
+Mit `--limit 50000` lässt sich auch im Sammelmodus die Suche auf die neuesten
+50000 Nachrichten je Chat begrenzen. Für eine einzelne Aufnahme statt `--all`
+etwa `--recording 281275185` verwenden. Ohne `--all` gilt standardmäßig ein
+Limit von 5000 Nachrichten je Chat. Ohne `--apply` bleibt es bei der Vorschau.
+
 Nur vollständige, eindeutig nummerierte Serien werden geprüft. Nach einem mindestens
 60 Sekunden langen Teil müssen mindestens drei kurze Endstücke folgen (je höchstens
 10 Sekunden und 8 MiB). Das Skript lädt diese Clips zum Vergleich in den Speicher.
 Pro identischem Dateiinhalt bleibt das erste Exemplar erhalten.
-
-Nach Prüfung der Vorschau löscht folgender Befehl die erneut ermittelten Kopien
-für die angegebene ID unwiderruflich in den konfigurierten Chats. Dafür sind
-Löschrechte und ein aktiver SQLite-Index erforderlich.
-
-```bash
-docker compose exec vod_uploader python cleanup_mini_parts.py --recording 281275185 --apply
-```
 
 Bestätigte Löschungen werden aus den Nachrichtenlisten im SQLite-Forumindex entfernt.
 Die ursprünglichen Telegram-Beschriftungen bleiben unverändert. Bei einem Abbruch

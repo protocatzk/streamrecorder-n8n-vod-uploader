@@ -32,3 +32,33 @@ def test_index_is_chat_scoped():
     assert db.execute("SELECT message_ids_json FROM vod_index ORDER BY id").fetchall() == [
         ("[1]",), ("[1,5]",)]
     db.close()
+
+
+async def test_bulk_scan_all_chats_and_recordings():
+    from cleanup_mini_parts import collect_plans, parse_args
+
+    async def history(entity, limit):
+        assert limit is None
+        for offset in (100, 0):
+            for msg in reversed(series()):
+                msg.id += offset
+                msg.raw_text = msg.raw_text.replace("281275185", str(123 + offset))
+                yield msg
+
+    client = SimpleNamespace(iter_messages=history, download_media=AsyncMock(return_value=b"clip"))
+    args = parse_args(["--all", "--apply"])
+    plans = await collect_plans(client, {-1: "channel", -2: "forum"}, args)
+    assert plans == [(cid, list(range(offset + 5, offset + 31)))
+                     for cid in (-1, -2) for offset in (100, 0)]
+
+
+def test_bulk_cli_scope():
+    import pytest
+    from cleanup_mini_parts import parse_args
+
+    assert not parse_args(["--all"]).apply
+    assert parse_args(["--all", "--limit", "100"]).limit == 100
+    assert parse_args(["--recording", "123", "--apply"]).recording == "123"
+    for argv in (["--apply"], ["--all", "--recording", "123"], ["--limit", "-1"]):
+        with pytest.raises(SystemExit):
+            parse_args(argv)

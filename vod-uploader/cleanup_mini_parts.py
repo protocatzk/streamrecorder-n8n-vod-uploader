@@ -63,6 +63,23 @@ def update_index(db, chat, removed):
                            (json.dumps(kept), row_id, raw))
 
 
+async def collect_plans(client, entities, args):
+    plans = []
+    for cid, entity in entities.items():
+        groups = {}
+        async for msg in client.iter_messages(entity, limit=args.limit):
+            label = identify(msg)
+            if label and label[2] >= 4 and (not args.recording or label[0] == args.recording):
+                groups.setdefault(label[:3], []).append(msg)
+        for key, messages in groups.items():
+            ids = await duplicates(client, messages)
+            if ids:
+                print(f"Chat {cid}, Aufnahme {key[0]}, {key[1]}, {key[2]} Teile, "
+                      f"bytegleiche Kopien ({len(ids)}): {ids}")
+                plans.append((cid, ids))
+    return plans
+
+
 async def run(args):
     from telethon import TelegramClient, types
     from telethon.sessions import StringSession
@@ -93,8 +110,6 @@ async def run(args):
     ) if os.getenv(name, "").strip()}
     if not chats or any(cid >= -1000000000000 for cid in chats):
         raise SystemExit("Bitte numerische Telegram-Channel-IDs (-100…) konfigurieren.")
-    if args.apply and not args.recording:
-        raise SystemExit("--apply erfordert --recording ID")
     client = TelegramClient(StringSession(token), int(os.environ["TELEGRAM_API_ID"]),
                             os.environ["TELEGRAM_API_HASH"])
     await client.connect()
@@ -104,19 +119,7 @@ async def run(args):
         entities = {d.id: d.entity async for d in client.iter_dialogs() if d.id in chats}
         if any(not isinstance(entities.get(cid), types.Channel) for cid in chats):
             raise SystemExit("Nicht alle Channels/Foren sind in der Benutzer-Session verfügbar.")
-        plans = []
-        for cid, entity in entities.items():
-            groups = {}
-            async for msg in client.iter_messages(entity, limit=args.limit):
-                label = identify(msg)
-                if label and (not args.recording or label[0] == args.recording):
-                    groups.setdefault(label[:3], []).append(msg)
-            for key, messages in groups.items():
-                ids = await duplicates(client, messages)
-                if ids:
-                    print(f"Chat {cid}, Aufnahme {key[0]}, {key[1]}, {key[2]} Teile, "
-                          f"bytegleiche Kopien ({len(ids)}): {ids}")
-                    plans.append((cid, ids))
+        plans = await collect_plans(client, entities, args)
         if not plans:
             print("Keine sicher erkannten Kopien im geprüften Bereich.")
             return
@@ -145,9 +148,26 @@ async def run(args):
         await client.disconnect()
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recording")
-    parser.add_argument("--limit", type=int, default=5000, help="Nachrichten pro Chat")
-    parser.add_argument("--apply", action="store_true")
-    asyncio.run(run(parser.parse_args()))
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--recording", type=int, help="Nur diese Recording-ID prüfen")
+    scope.add_argument("--all", action="store_true", help="Alle Aufnahmen im gesamten Verlauf prüfen")
+    parser.add_argument("--limit", type=int, help="Nur die neuesten N Nachrichten pro Chat prüfen")
+    parser.add_argument("--apply", action="store_true", help="Erkannte Kopien unwiderruflich löschen")
+    args = parser.parse_args(argv)
+    if args.limit is not None and args.limit <= 0:
+        parser.error("--limit muss positiv sein")
+    if args.apply and not (args.all or args.recording):
+        parser.error("--apply erfordert --all oder --recording ID")
+    if args.recording is not None:
+        if args.recording <= 0:
+            parser.error("Recording-ID muss positiv sein")
+        args.recording = str(args.recording)
+    if not args.all and args.limit is None:
+        args.limit = 5000
+    return args
+
+
+if __name__ == "__main__":
+    asyncio.run(run(parse_args()))
