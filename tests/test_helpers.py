@@ -65,8 +65,8 @@ def install_dependency_stubs() -> None:
                 self.cookies.pop(name, None)
 
         web_mod = types.ModuleType("aiohttp.web")
-        web_mod.Response = lambda text="", status=200, content_type=None, headers=None, **kw: _FakeResponse(
-            text=text, status=status, content_type=content_type, headers=headers
+        web_mod.Response = lambda text="", body=None, status=200, content_type=None, headers=None, **kw: _FakeResponse(
+            text=text, body=body, status=status, content_type=content_type, headers=headers
         )
         web_mod.FileResponse = lambda path, status=200, headers=None, **kw: _FakeResponse(
             path=path, status=status, headers=headers

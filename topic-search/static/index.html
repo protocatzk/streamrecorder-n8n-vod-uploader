@@ -40,12 +40,29 @@
 
   <main class="container">
     <section class="search-shell">
-      <div class="search-wrap">
+      <div class="search-wrap" id="searchWrap">
         <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 105.05 13.06l4.2 4.2a1 1 0 001.4-1.42l-4.18-4.2A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z"/></svg>
         <input id="qInput" class="search-input" type="search" placeholder='Suchen… ("Phrase", -wort, streamer:, platform:, parts>1)' autocomplete="off" autofocus />
         <div class="search-right">
           <button id="clearBtn" class="clear-x" type="button" aria-label="Leeren">×</button>
+          <button id="queryHelpBtn" class="help-btn" type="button" aria-label="Such-Operatoren anzeigen" title="Such-Operatoren &amp; Beispiele">?</button>
           <span class="kbd" aria-hidden="true">/</span>
+        </div>
+
+        <div id="acDropdown" class="ac-dropdown" hidden role="listbox" aria-label="Vorschläge"></div>
+
+        <div id="queryHelpPopover" class="help-popover" hidden>
+          <div class="help-pop-head">
+            <span>Such-Operatoren</span>
+            <button type="button" class="clear-x show" id="closeHelpBtn" aria-label="Schließen">×</button>
+          </div>
+          <div class="help-examples">
+            <button type="button" class="help-ex" data-insert='streamer:@name '><code>streamer:@name</code><span>Nach Streamer filtern</span></button>
+            <button type="button" class="help-ex" data-insert='platform:twitch '><code>platform:twitch</code><span>Nach Plattform filtern</span></button>
+            <button type="button" class="help-ex" data-insert='"exakte Phrase" '><code>"exakte Phrase"</code><span>Exakte Wortfolge suchen</span></button>
+            <button type="button" class="help-ex" data-insert='-clip '><code>-wort</code><span>Begriff ausschließen</span></button>
+            <button type="button" class="help-ex" data-insert='parts>1 '><code>parts&gt;1</code><span>Nur Mehrteiler anzeigen</span></button>
+          </div>
         </div>
       </div>
 
@@ -56,6 +73,7 @@
           <button type="button" class="mode-tab" data-mode="topics">Topics</button>
           <button type="button" class="mode-tab" data-mode="recent">Neueste</button>
           <button type="button" class="mode-tab" data-mode="multi">Mehrteiler</button>
+          <button type="button" class="mode-tab" data-mode="favorites">Merkliste<span class="tab-cnt" id="favTabCnt"></span></button>
           <button type="button" class="mode-tab" data-mode="unmapped">Ohne Topic<span class="tab-cnt" id="unmappedTabCnt"></span></button>
           <button type="button" class="mode-tab" data-mode="stats">Statistik</button>
         </div>
@@ -66,8 +84,13 @@
       </div>
     </section>
 
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
     <div class="workspace" id="workspace">
       <aside class="sidebar" id="sidebar" aria-label="Filter">
+        <div class="sidebar-mobile-head">
+          <span class="facet-title">Filter</span>
+          <button type="button" class="pill-btn" id="closeSidebarBtn">Fertig ×</button>
+        </div>
         <div class="facet-group">
           <div class="facet-head">
             <span class="facet-title">Plattform</span>
@@ -78,6 +101,7 @@
 
         <div class="facet-group">
           <div class="facet-head"><span class="facet-title">Streamer</span></div>
+          <input type="search" id="streamerFilterInput" class="side-search" placeholder="Streamer filtern…" aria-label="Streamer-Liste filtern" />
           <select id="streamerSelect" class="side-select" aria-label="Streamer">
             <option value="">Alle</option>
           </select>
@@ -162,9 +186,15 @@
             </select>
           </div>
           <div class="toolbar-right" id="vodToolbarControls">
+            <button type="button" class="pill-btn" id="shareFilterBtn" title="Aktuelle Filter-URL kopieren">Teilen</button>
             <a class="pill-btn" id="filterFeedLink" href="#" target="_blank" rel="noopener">RSS ↗</a>
             <a class="pill-btn" id="exportCsvLink" href="#">CSV ↓</a>
             <a class="pill-btn" id="exportJsonLink" href="#">JSON ↓</a>
+            <select id="pageSizeSelect" class="select-sm" aria-label="Treffer pro Seite" title="Treffer pro Seite">
+              <option value="30">30 / Seite</option>
+              <option value="60">60 / Seite</option>
+              <option value="100">100 / Seite</option>
+            </select>
             <select id="sortSelect" class="select-sm" aria-label="Sortierung">
               <option value="newest">Neueste Aufnahme</option>
               <option value="upload_newest">Neuester Upload/Abschluss</option>
@@ -187,14 +217,17 @@
 
         <div class="pager" id="pager" hidden>
           <span id="pagerInfo">–</span>
-          <div style="display:flex;gap:6px;">
+          <div class="pager-controls">
             <button type="button" class="pill-btn" id="prevPageBtn">←</button>
-            <button type="button" class="pill-btn" id="nextPageBtn">Mehr →</button>
+            <div class="pager-pages" id="pagerPages"></div>
+            <button type="button" class="pill-btn" id="nextPageBtn">→</button>
           </div>
         </div>
       </section>
     </div>
   </main>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
 
   <script src="__BASE_PREFIX__/static/app.js" defer></script>
 </body>

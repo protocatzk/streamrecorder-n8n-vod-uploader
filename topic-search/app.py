@@ -1,5 +1,7 @@
 import asyncio
 import csv
+import gzip
+import hashlib
 import html
 import io
 import json
@@ -7,10 +9,12 @@ import logging
 import os
 import re
 import sqlite3
+import time
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape as xml_escape
 
 from aiohttp import web
@@ -1640,9 +1644,72 @@ async def _on_cleanup(app: web.Application) -> None:
 
 
 _INDEX_HTML_CACHE: dict[str, Any] = {"mtime": None, "public_url": None, "pages": {}}
+_EXPORT_RATE_LIMIT: dict[str, list[float]] = {}
+EXPORT_RATE_LIMIT_WINDOW_SECONDS = 60
+EXPORT_RATE_LIMIT_MAX_REQUESTS = 20
 
 
-def _render_index_html(base_prefix: str = "") -> str:
+def _client_ip(request: web.Request | None) -> str:
+    if request is None:
+        return "unknown"
+    headers = getattr(request, "headers", None) or {}
+    fwd = (headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    return str(getattr(request, "remote", None) or "unknown")
+
+
+def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] | None:
+    """Erzeugt dynamische OpenGraph-Titel/Beschreibung fuer geteilte Filter-Links."""
+    if request is None:
+        return None
+    query = getattr(request, "query", None)
+    if not query:
+        return None
+    streamer = (query.get("streamer") or "").strip()
+    topic_id_raw = (query.get("topic_id") or "").strip()
+    q_text = (query.get("q") or "").strip()
+    if not streamer and not topic_id_raw and not q_text:
+        return None
+
+    title_parts: list[str] = ["RippersArchiv"]
+    desc = "Durchsuche das RippersArchiv nach VODs, Streamern und Topics."
+    url_params: dict[str, str] = {}
+
+    if topic_id_raw.isdigit():
+        tid = int(topic_id_raw)
+        topic = INDEX._topics.get(tid)
+        if topic:
+            name = topic["display_name"]
+            vod_cnt = len(INDEX._vods_by_topic.get(tid, []))
+            title_parts.append(name)
+            desc = f"{vod_cnt} archivierte VODs für {name} im RippersArchiv."
+            url_params["topic_id"] = str(tid)
+    if streamer:
+        title_parts.append(streamer)
+        s_norm = normalize_key(streamer)
+        cnt = sum(
+            1 for v in INDEX._all_vods
+            if normalize_key(v.get("streamer", "")) == s_norm
+            or normalize_key(v.get("topic_display_name", "")) == s_norm
+        )
+        desc = f"{cnt} archivierte VODs von {streamer} im RippersArchiv."
+        url_params["streamer"] = streamer
+    if q_text:
+        short_q = q_text[:48] + ("…" if len(q_text) > 48 else "")
+        title_parts.append(f"Suche: {short_q}")
+        if not streamer and not topic_id_raw:
+            desc = f"Suchergebnisse für „{short_q}“ im RippersArchiv."
+        url_params["q"] = q_text
+
+    if len(title_parts) == 1:
+        return None
+    og_title = " · ".join(title_parts)
+    og_url = PUBLIC_SEARCH_URL + (f"?{urlencode(url_params)}" if url_params else "")
+    return og_title, desc, og_url
+
+
+def _render_index_html(base_prefix: str = "", request: web.Request | None = None) -> str:
     index_path = STATIC_DIR / "index.html"
     try:
         mtime = index_path.stat().st_mtime
@@ -1653,33 +1720,115 @@ def _render_index_html(base_prefix: str = "") -> str:
         _INDEX_HTML_CACHE["public_url"] = PUBLIC_SEARCH_URL
         _INDEX_HTML_CACHE["pages"] = {}
     cached = _INDEX_HTML_CACHE["pages"].get(base_prefix)
-    if cached is not None:
+    if cached is None:
+        page = index_path.read_text(encoding="utf-8")
+        page = page.replace("__PUBLIC_SEARCH_URL__", html.escape(PUBLIC_SEARCH_URL, quote=True))
+        page = page.replace("__BASE_PREFIX__", base_prefix)
+        _INDEX_HTML_CACHE["pages"][base_prefix] = page
+        cached = page
+
+    dyn = _build_dynamic_og_meta(request)
+    if not dyn:
         return cached
-    page = index_path.read_text(encoding="utf-8")
-    page = page.replace("__PUBLIC_SEARCH_URL__", html.escape(PUBLIC_SEARCH_URL, quote=True))
-    page = page.replace("__BASE_PREFIX__", base_prefix)
-    _INDEX_HTML_CACHE["pages"][base_prefix] = page
-    return page
+    og_title, og_desc, og_url = dyn
+    esc_title = html.escape(og_title, quote=True)
+    esc_desc = html.escape(og_desc, quote=True)
+    esc_url = html.escape(og_url, quote=True)
+    out = cached
+    out = out.replace("<title>RippersArchiv</title>", f"<title>{esc_title}</title>", 1)
+    out = out.replace(
+        '<meta property="og:title" content="RippersArchiv · VOD-Suche">',
+        f'<meta property="og:title" content="{esc_title}">',
+        1,
+    )
+    out = out.replace(
+        '<meta name="twitter:title" content="RippersArchiv · VOD-Suche">',
+        f'<meta name="twitter:title" content="{esc_title}">',
+        1,
+    )
+    out = out.replace(
+        '<meta property="og:description" content="Durchsuche das RippersArchiv nach VODs, Streamern und Topics.">',
+        f'<meta property="og:description" content="{esc_desc}">',
+        1,
+    )
+    out = out.replace(
+        '<meta name="twitter:description" content="Durchsuche das RippersArchiv nach VODs, Streamern und Topics.">',
+        f'<meta name="twitter:description" content="{esc_desc}">',
+        1,
+    )
+    out = out.replace(
+        f'<meta property="og:url" content="{html.escape(PUBLIC_SEARCH_URL, quote=True)}">',
+        f'<meta property="og:url" content="{esc_url}">',
+        1,
+    )
+    return out
+
+
+def _compute_api_etag(request: web.Request) -> str:
+    rev = INDEX._db_search_rev or str(INDEX._db_sig or INDEX._total_indexed_vods)
+    path_qs = str(getattr(request, "path_qs", "") or getattr(request, "path", ""))
+    digest = hashlib.sha1(f"{rev}:{INDEX._total_indexed_vods}:{path_qs}".encode("utf-8")).hexdigest()[:16]
+    return f'W/"{digest}"'
 
 
 @web.middleware
 async def _security_headers_middleware(request: web.Request, handler):
+    req_path = getattr(request, "path", "") or ""
+    req_headers = getattr(request, "headers", None) or {}
+    is_cacheable_api = (
+        getattr(request, "method", "GET") == "GET"
+        and (req_path.startswith("/api/") or req_path.startswith("/search/api/"))
+        and not req_path.endswith("/export")
+    )
+
+    etag = ""
+    if is_cacheable_api:
+        etag = _compute_api_etag(request)
+        if req_headers.get("If-None-Match") == etag:
+            return web.Response(
+                status=304,
+                headers={
+                    "ETag": etag,
+                    "Cache-Control": "no-cache",
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Frame-Options": "SAMEORIGIN",
+                    "Referrer-Policy": "strict-origin-when-cross-origin",
+                },
+            )
+
     response = await handler(request)
     headers = getattr(response, "headers", None)
     if headers is not None:
         headers.setdefault("X-Content-Type-Options", "nosniff")
         headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        req_path = getattr(request, "path", "") or ""
         if req_path.startswith("/static/") or req_path.startswith("/search/static/"):
             headers["Cache-Control"] = "no-cache, must-revalidate"
+        if is_cacheable_api and getattr(response, "status", 200) == 200:
+            headers.setdefault("ETag", etag)
+            headers.setdefault("Cache-Control", "no-cache")
+            accept_enc = str(req_headers.get("Accept-Encoding") or "").lower()
+            raw_body = getattr(response, "body", None)
+            if (
+                "gzip" in accept_enc
+                and isinstance(raw_body, (bytes, bytearray))
+                and len(raw_body) > 1024
+                and "Content-Encoding" not in headers
+            ):
+                response.body = gzip.compress(bytes(raw_body), compresslevel=5)
+                headers["Content-Encoding"] = "gzip"
+                headers["Vary"] = "Accept-Encoding"
     return response
 
 
 async def handle_index(request: web.Request) -> web.Response:
     req_path = getattr(request, "path", "") or ""
     base_prefix = "/search" if req_path.startswith("/search") else ""
-    return web.Response(text=_render_index_html(base_prefix), content_type="text/html", charset="utf-8")
+    return web.Response(
+        text=_render_index_html(base_prefix, request=request),
+        content_type="text/html",
+        charset="utf-8",
+    )
 
 
 async def handle_styles_css(request: web.Request) -> web.FileResponse:
@@ -1740,6 +1889,18 @@ async def handle_vod_search(request: web.Request) -> web.Response:
 
 
 async def handle_export(request: web.Request) -> web.Response:
+    now = time.time()
+    client_ip = _client_ip(request)
+    recent = [
+        ts for ts in _EXPORT_RATE_LIMIT.get(client_ip, [])
+        if now - ts < EXPORT_RATE_LIMIT_WINDOW_SECONDS
+    ]
+    if len(recent) >= EXPORT_RATE_LIMIT_MAX_REQUESTS:
+        _EXPORT_RATE_LIMIT[client_ip] = recent
+        return web.json_response({"error": "Too many export requests"}, status=429)
+    recent.append(now)
+    _EXPORT_RATE_LIMIT[client_ip] = recent
+
     fmt = (request.query.get("format", "csv") or "csv").strip().lower()
     kw = _extract_vod_filter_kwargs(request, default_limit=50000, max_limit=50000)
     kw["offset"] = 0

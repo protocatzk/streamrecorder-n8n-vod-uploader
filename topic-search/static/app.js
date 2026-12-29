@@ -6,7 +6,85 @@ const statsApi = `${basePrefix}/api/stats`;
 const unmappedApi = `${basePrefix}/api/unmapped`;
 const exportApi = `${basePrefix}/api/export`;
 const filterFeedApi = `${basePrefix}/feed/filter.xml`;
-const PAGE_SIZE = 30;
+let pageSize = 30;
+let cachedStreamers = [];
+let streamerFilterText = '';
+let acIndex = -1;
+let acItems = [];
+let acLoaded = false;
+
+const FAV_STORAGE_KEY = 'ra_search_favorites_v1';
+
+function loadFavorites() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) || '{}');
+    return {
+      vods: (raw && typeof raw.vods === 'object' && raw.vods) ? raw.vods : {},
+      streamers: Array.isArray(raw?.streamers) ? raw.streamers : [],
+    };
+  } catch (_) {
+    return { vods: {}, streamers: [] };
+  }
+}
+
+let favorites = loadFavorites();
+
+function saveFavorites() {
+  try {
+    localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favorites));
+  } catch (_) {}
+  updateFavBadge();
+}
+
+function updateFavBadge() {
+  const cnt = Object.keys(favorites.vods).length;
+  const el = document.getElementById('favTabCnt');
+  if (el) el.textContent = cnt > 0 ? `(${cnt})` : '';
+}
+
+function showSearchToast(msg) {
+  const stack = document.getElementById('toastStack');
+  if (!stack) return;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 220);
+  }, 2400);
+}
+
+function toggleVodFavorite(vod) {
+  const key = `${vod.topic_id}:${vod.message_id}`;
+  if (favorites.vods[key]) {
+    delete favorites.vods[key];
+    saveFavorites();
+    showSearchToast('Aus Merkliste entfernt.');
+    return false;
+  }
+  favorites.vods[key] = {
+    topic_id: vod.topic_id,
+    message_id: vod.message_id,
+    title: vod.title || 'VOD',
+    streamer: vod.streamer || '',
+    topic_display_name: vod.topic_display_name || vod.topic_name || '',
+    topic_url: vod.topic_url || '',
+    url: vod.url || '',
+    platform: vod.platform || '',
+    source: vod.source || '',
+    date_rec: vod.date_rec || '',
+    finished_at: vod.finished_at || '',
+    duration: vod.duration || '',
+    size_mb: vod.size_mb || 0,
+    parts: vod.parts || 1,
+    part_urls: vod.part_urls || [vod.url],
+    saved_at: Date.now(),
+  };
+  saveFavorites();
+  showSearchToast('Zur Merkliste hinzugefügt.');
+  return true;
+}
 
 document.getElementById('recentFeedLink').href = `${basePrefix}/feed/recent.xml`;
 
@@ -61,9 +139,15 @@ function esc(s) {
 
 function highlight(text, q) {
   const safe = esc(text);
-  const tokens = String(q || '').match(/[a-zA-Z0-9äöüÄÖÜß_]+/g);
+  // Operator-Praefixe (streamer:, platform:, source:, parts>1, -wort) beim Highlighting herausfiltern
+  const cleaned = String(q || '')
+    .replace(/\b(?:streamer|platform|source|topic|date|from|to|dur|size):(?:"[^"]*"|\S+)/gi, ' ')
+    .replace(/\bparts\s*[<>]=?\s*\d+/gi, ' ')
+    .replace(/(?:^|\s)-\S+/g, ' ');
+  const tokens = cleaned.match(/[a-zA-Z0-9äöüÄÖÜß_]{2,}/g);
   if (!tokens || !tokens.length) return safe;
-  const pattern = tokens.slice(0, 6).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const unique = Array.from(new Set(tokens.map(t => t.toLowerCase()))).slice(0, 6);
+  const pattern = unique.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   return safe.replace(new RegExp(`(${pattern})`, 'ig'), '<mark>$1</mark>');
 }
 
@@ -263,12 +347,20 @@ function renderPlatformFacets(platforms) {
 }
 
 function renderStreamerOptions(streamers) {
-  if (!Array.isArray(streamers)) return;
-  const sig = streamers.map(s => `${s.key}:${s.count}`).join(',');
+  if (Array.isArray(streamers)) {
+    cachedStreamers = streamers;
+  }
+  const q = streamerFilterText.trim().toLowerCase();
+  const filtered = q
+    ? cachedStreamers.filter(s =>
+        String(s.name || '').toLowerCase().includes(q) || String(s.key || '').toLowerCase().includes(q)
+      )
+    : cachedStreamers;
+  const sig = filtered.map(s => `${s.key}:${s.count}`).join(',') + '|' + q;
   const sel = document.getElementById('streamerSelect');
   if (sig !== lastStreamerSig) {
     lastStreamerSig = sig;
-    sel.innerHTML = '<option value="">Alle</option>' + streamers.map(s =>
+    sel.innerHTML = '<option value="">Alle</option>' + filtered.map(s =>
       `<option value="${esc(s.key)}">${esc(s.name)} (${fmtNum(s.count)})</option>`
     ).join('');
   }
@@ -606,6 +698,108 @@ function renderStatsUnmapped(data) {
   renderStatsShell(body);
 }
 
+function renderPager(total, shownCount, hasMore) {
+  const pager = document.getElementById('pager');
+  if (!shownCount) {
+    pager.hidden = true;
+    return;
+  }
+  pager.hidden = false;
+  const from = state.offset + 1;
+  const to = state.offset + shownCount;
+  document.getElementById('pagerInfo').textContent = `${fmtNum(from)}–${fmtNum(to)} / ${fmtNum(total)}`;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const curPage = Math.floor(state.offset / pageSize) + 1;
+  document.getElementById('prevPageBtn').disabled = curPage <= 1;
+  document.getElementById('nextPageBtn').disabled = !hasMore && curPage >= totalPages;
+
+  const pagesHost = document.getElementById('pagerPages');
+  if (!pagesHost) return;
+  const pages = new Set([1, totalPages, curPage - 1, curPage, curPage + 1]);
+  const sorted = Array.from(pages).filter(p => p >= 1 && p <= totalPages).sort((a, b) => a - b);
+  let htmlOut = '';
+  let prev = 0;
+  for (const p of sorted) {
+    if (prev && p - prev > 1) htmlOut += '<span class="page-dots">…</span>';
+    htmlOut += `<button type="button" class="page-btn ${p === curPage ? 'active' : ''}" data-page="${p}">${p}</button>`;
+    prev = p;
+  }
+  pagesHost.innerHTML = htmlOut;
+  pagesHost.querySelectorAll('[data-page]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetPage = Number(btn.dataset.page || 1);
+      state.offset = Math.max(0, (targetPage - 1) * pageSize);
+      runQuery();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+}
+
+function renderFavoritesMode() {
+  document.getElementById('histPanel').hidden = true;
+  renderSpotlight(null);
+  document.getElementById('pager').hidden = true;
+  const q = state.q.trim().toLowerCase();
+  const items = Object.values(favorites.vods)
+    .sort((a, b) => Number(b.saved_at || 0) - Number(a.saved_at || 0))
+    .filter(v => {
+      if (!q) return true;
+      return `${v.title} ${v.streamer} ${v.topic_display_name} ${v.platform}`.toLowerCase().includes(q);
+    });
+  document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(items.length)}</strong> gemerkte VODs`;
+  const host = document.getElementById('resultsHost');
+  if (!items.length) {
+    host.innerHTML = '<div class="empty">Noch keine VODs in der Merkliste – klicke auf ★ an einem VOD.</div>';
+    return;
+  }
+  const vodMap = new Map(items.map(v => [`${v.topic_id}:${v.message_id}`, v]));
+  host.innerHTML = '<div class="results-list">' + items.map(v => {
+    const key = `${v.topic_id}:${v.message_id}`;
+    return `
+      <article class="vod-card">
+        <div class="vod-top">
+          <div class="vod-info">
+            <div class="vod-badges">
+              ${v.platform ? `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(v.platform)};"></span>${esc(v.platform)}</span>` : ''}
+              ${streamerAndTopicTags(v, state.q)}
+              ${srcTag(v.source)}
+              ${v.parts > 1 ? `<span class="tag">${v.parts}T</span>` : ''}
+            </div>
+            <div class="vod-title">${highlight(v.title, state.q)}</div>
+            <div class="vod-meta">
+              <span>Aufnahme: ${esc(v.date_rec || '–')}</span>
+              ${v.duration && v.duration !== 'N/A' ? `<span>·</span><span>${esc(v.duration)}</span>` : ''}
+              ${v.size_mb ? `<span>·</span><span>${esc(fmtSize(v.size_mb))}</span>` : ''}
+            </div>
+          </div>
+          <div class="vod-actions">
+            <button type="button" class="btn-fav is-fav" data-fav-key="${esc(key)}" title="Aus Merkliste entfernen">★</button>
+            <button type="button" class="btn-icon" data-copy-url="${esc(v.url)}" title="Link kopieren">🔗</button>
+            <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">Öffnen →</a>
+          </div>
+        </div>
+      </article>`;
+  }).join('') + '</div>';
+
+  host.querySelectorAll('[data-fav-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const v = vodMap.get(btn.dataset.favKey);
+      if (v) {
+        toggleVodFavorite(v);
+        renderFavoritesMode();
+      }
+    });
+  });
+  host.querySelectorAll('[data-copy-url]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copyUrl);
+        showSearchToast('Telegram-Link kopiert.');
+      } catch (_) {}
+    });
+  });
+}
+
 function renderVods(data) {
   state.total = Number(data.total || 0);
   state.kbIndex = -1;
@@ -619,22 +813,17 @@ function renderVods(data) {
 
   document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(state.total)}</strong> Treffer`;
   const rows = data.results || [];
-  const pager = document.getElementById('pager');
   if (!rows.length) {
-    pager.hidden = true;
+    document.getElementById('pager').hidden = true;
     document.getElementById('resultsHost').innerHTML = '<div class="empty">Keine Treffer</div>';
     return;
   }
 
-  pager.hidden = false;
-  const from = state.offset + 1;
-  const to = state.offset + rows.length;
-  document.getElementById('pagerInfo').textContent = `${fmtNum(from)}–${fmtNum(to)} / ${fmtNum(state.total)}`;
-  document.getElementById('prevPageBtn').disabled = state.offset <= 0;
-  document.getElementById('nextPageBtn').disabled = !data.has_more;
+  renderPager(state.total, rows.length, Boolean(data.has_more));
 
   const host = document.getElementById('resultsHost');
   const q = state.q;
+  const vodMap = new Map(rows.map(v => [`${v.topic_id}:${v.message_id}`, v]));
 
   if (state.view === 'table') {
     host.innerHTML = `
@@ -708,6 +897,8 @@ function renderVods(data) {
             </div>
           </div>
           <div class="vod-actions">
+            <button type="button" class="btn-fav ${favorites.vods[key] ? 'is-fav' : ''}" data-fav-key="${esc(key)}" title="In Merkliste speichern">${favorites.vods[key] ? '★' : '☆'}</button>
+            <button type="button" class="btn-icon" data-copy-url="${esc(v.url)}" title="Link kopieren">🔗</button>
             <button type="button" class="btn-icon" data-toggle="${esc(key)}" title="Details">${isOpen ? '−' : '+'}</button>
             <a class="btn-open" href="${esc(v.url)}" target="_blank" rel="noopener">Öffnen →</a>
           </div>
@@ -736,13 +927,21 @@ function renderVods(data) {
     });
   });
 
+  host.querySelectorAll('[data-fav-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const v = vodMap.get(btn.dataset.favKey);
+      if (!v) return;
+      const nowFav = toggleVodFavorite(v);
+      btn.classList.toggle('is-fav', nowFav);
+      btn.textContent = nowFav ? '★' : '☆';
+    });
+  });
+
   host.querySelectorAll('[data-copy-url]').forEach(btn => {
     btn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(btn.dataset.copyUrl);
-        const orig = btn.textContent;
-        btn.textContent = '✓';
-        setTimeout(() => { btn.textContent = orig; }, 1200);
+        showSearchToast('Telegram-Link kopiert.');
       } catch (_) {}
     });
   });
@@ -752,12 +951,18 @@ function setMode(mode, trigger = true) {
   state.mode = mode;
   state.offset = 0;
   state.kbIndex = -1;
-  const hideSidebar = mode === 'streamers' || mode === 'topics' || mode === 'stats';
+  const hideSidebar = mode === 'streamers' || mode === 'topics' || mode === 'stats' || mode === 'favorites';
   document.querySelectorAll('#modeTabs .mode-tab').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   document.getElementById('workspace').classList.toggle('no-sidebar', hideSidebar);
   document.getElementById('vodToolbarControls').style.display = hideSidebar ? 'none' : 'flex';
   document.getElementById('streamersToolbarControls').style.display = mode === 'streamers' ? 'flex' : 'none';
   if (trigger) runQuery();
+}
+
+function renderSkeleton() {
+  const host = document.getElementById('resultsHost');
+  if (!host || host.querySelector('.vod-card, .topic-card, .streamer-card, table')) return;
+  host.innerHTML = '<div class="skeleton-list">' + '<div class="skeleton-card"></div>'.repeat(5) + '</div>';
 }
 
 async function runQuery() {
@@ -767,6 +972,13 @@ async function runQuery() {
   updateMobileFilterBtn();
   renderActiveChips();
   syncUrl();
+
+  if (state.mode === 'favorites') {
+    renderFavoritesMode();
+    return;
+  }
+
+  renderSkeleton();
 
   let url = '';
   if (state.mode === 'streamers') {
@@ -779,7 +991,7 @@ async function runQuery() {
   } else {
     const params = currentFilterParams();
     params.set('offset', String(state.offset));
-    params.set('limit', String(PAGE_SIZE));
+    params.set('limit', String(pageSize));
     url = `${vodsApi}?${params.toString()}`;
   }
 
@@ -809,17 +1021,153 @@ function shiftDaysIso(days) {
   return d.toISOString().slice(0, 10);
 }
 
+function closeSidebarDrawer() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebarBackdrop')?.classList.remove('open');
+}
+
+function openSidebarDrawer() {
+  document.getElementById('sidebar').classList.add('open');
+  document.getElementById('sidebarBackdrop')?.classList.add('open');
+}
+
+function hideAutocomplete() {
+  const dd = document.getElementById('acDropdown');
+  if (dd) dd.hidden = true;
+  acIndex = -1;
+}
+
+function renderAutocomplete(query) {
+  const dd = document.getElementById('acDropdown');
+  if (!dd) return;
+  const q = String(query || '').trim().toLowerCase();
+  if (q.length < 2 || q.includes(':')) {
+    hideAutocomplete();
+    return;
+  }
+  const matches = cachedStreamers
+    .filter(s => String(s.name || '').toLowerCase().includes(q) || String(s.key || '').toLowerCase().includes(q))
+    .slice(0, 7);
+  if (!matches.length) {
+    hideAutocomplete();
+    return;
+  }
+  acItems = matches;
+  acIndex = -1;
+  dd.hidden = false;
+  dd.innerHTML = matches.map((s, idx) => `
+    <button type="button" class="ac-item" data-ac-idx="${idx}" role="option">
+      <span class="ac-item-left">
+        <span class="ac-kind">Streamer</span>
+        <span>${highlight(s.name, query)}</span>
+      </span>
+      <span class="ac-meta">${fmtNum(s.count)} VODs</span>
+    </button>
+  `).join('');
+  dd.querySelectorAll('[data-ac-idx]').forEach(btn => {
+    btn.addEventListener('mousedown', e => {
+      e.preventDefault();
+      const item = acItems[Number(btn.dataset.acIdx)];
+      if (!item) return;
+      state.streamer = item.key;
+      state.q = '';
+      document.getElementById('qInput').value = '';
+      state.offset = 0;
+      hideAutocomplete();
+      setMode('all', true);
+    });
+  });
+}
+
 // Event Bindings
 document.getElementById('qInput').addEventListener('input', e => {
   state.q = e.target.value.trim();
   state.offset = 0;
+  renderAutocomplete(e.target.value);
   clearTimeout(timer);
   timer = setTimeout(runQuery, 160);
+});
+document.getElementById('qInput').addEventListener('keydown', e => {
+  const dd = document.getElementById('acDropdown');
+  if (!dd || dd.hidden || !acItems.length) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    acIndex = Math.min(acItems.length - 1, acIndex + 1);
+    dd.querySelectorAll('.ac-item').forEach((el, i) => el.classList.toggle('active', i === acIndex));
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    acIndex = Math.max(0, acIndex - 1);
+    dd.querySelectorAll('.ac-item').forEach((el, i) => el.classList.toggle('active', i === acIndex));
+  } else if (e.key === 'Enter' && acIndex >= 0) {
+    e.preventDefault();
+    const item = acItems[acIndex];
+    if (item) {
+      state.streamer = item.key;
+      state.q = '';
+      document.getElementById('qInput').value = '';
+      state.offset = 0;
+      hideAutocomplete();
+      setMode('all', true);
+    }
+  }
+});
+document.getElementById('qInput').addEventListener('blur', () => {
+  setTimeout(hideAutocomplete, 150);
+});
+
+const helpPopover = document.getElementById('queryHelpPopover');
+const helpBtn = document.getElementById('queryHelpBtn');
+helpBtn?.addEventListener('click', () => {
+  const nextHidden = !helpPopover.hidden;
+  helpPopover.hidden = nextHidden;
+  helpBtn.classList.toggle('active', !nextHidden);
+});
+document.getElementById('closeHelpBtn')?.addEventListener('click', () => {
+  helpPopover.hidden = true;
+  helpBtn?.classList.remove('active');
+});
+document.querySelectorAll('.help-ex[data-insert]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const inp = document.getElementById('qInput');
+    const ins = btn.dataset.insert || '';
+    inp.value = (inp.value ? inp.value.trimEnd() + ' ' : '') + ins;
+    state.q = inp.value.trim();
+    helpPopover.hidden = true;
+    helpBtn?.classList.remove('active');
+    inp.focus();
+    state.offset = 0;
+    runQuery();
+  });
+});
+document.addEventListener('click', e => {
+  if (helpPopover && !helpPopover.hidden && !e.target.closest('#searchWrap')) {
+    helpPopover.hidden = true;
+    helpBtn?.classList.remove('active');
+  }
+});
+
+document.getElementById('streamerFilterInput')?.addEventListener('input', e => {
+  streamerFilterText = e.target.value || '';
+  renderStreamerOptions(null);
+});
+document.getElementById('pageSizeSelect')?.addEventListener('change', e => {
+  pageSize = Math.max(10, Math.min(200, Number(e.target.value) || 30));
+  state.offset = 0;
+  runQuery();
+});
+document.getElementById('shareFilterBtn')?.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(window.location.href);
+    showSearchToast('Filter-Link kopiert.');
+  } catch (_) {
+    showSearchToast('Kopieren fehlgeschlagen.');
+  }
 });
 document.getElementById('clearBtn').addEventListener('click', () => {
   state.q = '';
   document.getElementById('qInput').value = '';
   state.offset = 0;
+  hideAutocomplete();
   runQuery();
 });
 document.getElementById('streamerSelect').addEventListener('change', e => {
@@ -856,15 +1204,19 @@ document.getElementById('dateTo').addEventListener('change', e => {
   runQuery();
 });
 document.getElementById('mobileFilterBtn').addEventListener('click', () => {
-  document.getElementById('sidebar').classList.toggle('open');
+  const isOpen = document.getElementById('sidebar').classList.contains('open');
+  if (isOpen) closeSidebarDrawer();
+  else openSidebarDrawer();
 });
+document.getElementById('closeSidebarBtn')?.addEventListener('click', closeSidebarDrawer);
+document.getElementById('sidebarBackdrop')?.addEventListener('click', closeSidebarDrawer);
 document.getElementById('prevPageBtn').addEventListener('click', () => {
-  state.offset = Math.max(0, state.offset - PAGE_SIZE);
+  state.offset = Math.max(0, state.offset - pageSize);
   runQuery();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 });
 document.getElementById('nextPageBtn').addEventListener('click', () => {
-  state.offset += PAGE_SIZE;
+  state.offset += pageSize;
   runQuery();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 });
@@ -963,7 +1315,10 @@ document.addEventListener('keydown', e => {
   const tag = document.activeElement?.tagName;
   if (e.key === 'Escape') {
     if (tag === 'INPUT' || tag === 'SELECT') document.activeElement.blur();
-    document.getElementById('sidebar').classList.remove('open');
+    closeSidebarDrawer();
+    hideAutocomplete();
+    if (helpPopover) helpPopover.hidden = true;
+    helpBtn?.classList.remove('active');
     state.kbIndex = -1;
     updateKbFocus();
     return;
@@ -1022,5 +1377,6 @@ syncChipGroup('#durChips', 'dur', state.dur);
 syncChipGroup('#sizeChips', 'size', state.size);
 
 const initMode = params.get('mode') || 'all';
-setMode(['all', 'streamers', 'topics', 'recent', 'multi', 'unmapped', 'stats'].includes(initMode) ? initMode : 'all', false);
+updateFavBadge();
+setMode(['all', 'streamers', 'topics', 'recent', 'multi', 'favorites', 'unmapped', 'stats'].includes(initMode) ? initMode : 'all', false);
 runQuery();

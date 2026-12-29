@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.test_helpers import install_dependency_stubs
@@ -579,6 +580,54 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
             self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
             self.assertIn("Referrer-Policy", resp.headers)
+
+            # Dynamische OG-Tags fuer geteilte Streamer-Links
+            req_og = SimpleNamespace(path="/search", query={"streamer": "@Alice"}, headers={})
+            og_resp = asyncio.run(mod.handle_index(req_og))
+            self.assertIn("RippersArchiv · @Alice", og_resp.text)
+            self.assertIn("1 archivierte VODs von @Alice", og_resp.text)
+
+            # ETag & 304 Not Modified + Gzip fuer /api/vods
+            big_payload = ("x" * 2048).encode("utf-8")
+            api_req = SimpleNamespace(
+                method="GET",
+                path="/api/vods",
+                path_qs="/api/vods?q=test",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            r1 = asyncio.run(
+                mod._security_headers_middleware(
+                    api_req,
+                    lambda req: asyncio.sleep(0, result=mod.web.Response(body=big_payload)),
+                )
+            )
+            etag = r1.headers.get("ETag")
+            self.assertTrue(etag)
+            self.assertEqual(r1.headers.get("Content-Encoding"), "gzip")
+            self.assertLess(len(r1.body), len(big_payload))
+
+            api_req_304 = SimpleNamespace(
+                method="GET",
+                path="/api/vods",
+                path_qs="/api/vods?q=test",
+                headers={"If-None-Match": etag},
+            )
+            r2 = asyncio.run(
+                mod._security_headers_middleware(
+                    api_req_304,
+                    lambda req: asyncio.sleep(0, result=mod.web.Response(body=big_payload)),
+                )
+            )
+            self.assertEqual(r2.status, 304)
+
+            # Rate-Limit fuer /api/export
+            mod._EXPORT_RATE_LIMIT.clear()
+            exp_req = SimpleNamespace(query={"format": "json"}, headers={}, remote="10.9.9.9")
+            for _ in range(mod.EXPORT_RATE_LIMIT_MAX_REQUESTS):
+                er = asyncio.run(mod.handle_export(exp_req))
+                self.assertEqual(er.status, 200)
+            er_blocked = asyncio.run(mod.handle_export(exp_req))
+            self.assertEqual(er_blocked.status, 429)
 
 
 if __name__ == "__main__":
