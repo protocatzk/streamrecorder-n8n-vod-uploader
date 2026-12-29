@@ -280,6 +280,30 @@ def _collect_nonempty_parts(glob_pattern: str, job_id: str) -> list[str]:
     return parts
 
 
+async def get_video_start_time(file_path: str) -> float:
+    """Liest format.start_time via ffprobe (0.0 falls nicht lesbar oder negativ)."""
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=start_time",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        file_path,
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        if proc.returncode == 0:
+            val = float(stdout.decode("utf-8", errors="ignore").strip() or "0")
+            return max(0.0, val) if math.isfinite(val) else 0.0
+    except Exception:
+        pass
+    return 0.0
+
+
 async def run_ffmpeg_chunked_split(
     file_path: str,
     output_pattern: str,
@@ -291,18 +315,20 @@ async def run_ffmpeg_chunked_split(
 ) -> list[str]:
     """Speicherschonender Split per einzelnem -ss/-t Aufruf pro Teil (vermeidet OOM/rc=-9 bei 8GB+ Dateien)."""
     total_duration = max(segment_time, float(total_duration or 0.0))
-    num_parts = max(2, math.ceil(total_duration / segment_time))
+    start_offset = await get_video_start_time(file_path)
+    estimated_parts = max(2, math.ceil(total_duration / segment_time))
+    max_chunks = max(estimated_parts + 6, 30)
     logger.info(
         f"[{job_id}] Starte speicherschonenden Chunk-Split: "
-        f"{num_parts} Teile à ~{segment_time:.1f}s (Gesamtdauer ~{total_duration:.1f}s)..."
+        f"~{estimated_parts} Teile à ~{segment_time:.1f}s "
+        f"(Dauer ~{total_duration:.1f}s{f', start_time={start_offset:.1f}s' if start_offset > 1 else ''})..."
     )
     parts: list[str] = []
-    for idx in range(num_parts):
+    min_valid_bytes = 64 * 1024  # 64 KiB – filtert leere Header-only Dateien nach EOF
+    for idx in range(max_chunks):
         if cancel_check:
             cancel_check()
-        start_sec = idx * segment_time
-        if start_sec >= total_duration:
-            break
+        start_sec = start_offset + idx * segment_time
         out_path = output_pattern % idx if "%03d" in output_pattern else f"{output_pattern}_{idx:03d}.mp4"
         cmd = [
             "ffmpeg",
@@ -318,33 +344,42 @@ async def run_ffmpeg_chunked_split(
             "-y",
             "-ss", f"{start_sec:.2f}",
             "-i", file_path,
-        ]
-        # Beim letzten Teil kein -t setzen, damit ein eventueller Rest am Ende vollstaendig enthalten ist.
-        if idx < num_parts - 1:
-            cmd.extend(["-t", f"{segment_time:.2f}"])
-        cmd.extend([
+            "-t", f"{segment_time:.2f}",
             "-map", "0:v:0",
             "-map", "0:a?",
             "-sn",
             "-dn",
             "-c", "copy",
-            "-max_muxing_queue_size", "1024",
+            "-max_muxing_queue_size", "512",
             "-avoid_negative_ts", "make_zero",
             out_path,
-        ])
+        ]
         rc, err_msg = await _run_ffmpeg_cmd(cmd, job_id, cancel_check=cancel_check)
         if rc != 0:
-            logger.error(f"[{job_id}] ffmpeg Chunk {idx + 1}/{num_parts} Fehler (rc={rc}): {err_msg}")
+            # Nach EOF kann ffmpeg bei manchen Containern mit Fehler aussteigen, wenn bereits Teile existieren
+            if parts and idx >= estimated_parts:
+                try:
+                    if os.path.exists(out_path):
+                        os.remove(out_path)
+                except OSError:
+                    pass
+                break
+            logger.error(f"[{job_id}] ffmpeg Chunk {idx + 1} Fehler (rc={rc}): {err_msg}")
             hint = " (wahrscheinlich OOM / Container-RAM-Limit erreicht)" if rc == -9 else ""
             tail_msg = err_msg[-500:].strip() if err_msg else f"Exit-Code {rc}{hint}"
             raise Exception(f"Video-Aufteilung fehlgeschlagen (Teil {idx + 1}): {tail_msg}")
         try:
-            if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+            size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+            if size >= min_valid_bytes:
                 parts.append(out_path)
-            elif os.path.exists(out_path):
-                os.remove(out_path)
+            else:
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                # Sobald nach der geschaetzten Dauer kein gueltiger Chunk mehr entsteht -> EOF erreicht
+                if parts or idx >= estimated_parts:
+                    break
         except OSError:
-            pass
+            break
     return parts
 
 
@@ -456,6 +491,18 @@ async def split_video_to_parts(
         current_seg_time = segment_time
 
         use_chunked_low_mem = current_size >= LOW_MEMORY_SPLIT_THRESHOLD_BYTES
+        tried_segment_fallback = False
+
+        def _has_real_progress(parts_list: list[str]) -> bool:
+            if len(parts_list) <= 1:
+                return False
+            sizes = []
+            for p in parts_list:
+                try:
+                    sizes.append(os.path.getsize(p))
+                except OSError:
+                    pass
+            return bool(sizes) and max(sizes) < int(current_size * 0.95)
 
         while attempt < 4:
             attempt += 1
@@ -502,12 +549,28 @@ async def split_video_to_parts(
                         )
                     else:
                         raise
-            if len(new_parts) > 1:
+
+            if _has_real_progress(new_parts):
                 break
 
+            # Kein echter Fortschritt (z. B. ein Teil ist genauso gross wie die Eingabe -> Loop verhindern!)
+            if use_chunked_low_mem and not tried_segment_fallback:
+                tried_segment_fallback = True
+                logger.warning(
+                    f"[{job_id}] Chunk-Split machte keinen Fortschritt bei {os.path.basename(current_file)} "
+                    f"({current_mb} MB) – versuche einmaligen Fallback auf ffmpeg-Segmentierung..."
+                )
+                for p in new_parts:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+                use_chunked_low_mem = False
+                continue
+
             logger.warning(
-                f"[{job_id}] ffmpeg erzeugte nur {len(new_parts)} Teil(e) mit segment_time={current_seg_time:.1f}s. "
-                f"Halbiere segment_time für Versuch {attempt + 1}..."
+                f"[{job_id}] ffmpeg erzeugte keinen ausreichenden Split ({len(new_parts)} Teil(e), "
+                f"segment_time={current_seg_time:.1f}s). Halbiere segment_time für Versuch {attempt + 1}..."
             )
             for p in new_parts:
                 try:
@@ -516,8 +579,8 @@ async def split_video_to_parts(
                     pass
             current_seg_time = max(30.0, current_seg_time / 2)
 
-        if len(new_parts) <= 1:
-            logger.error(f"[{job_id}] Konnte Teil {current_file} trotz mehrerer Versuche nicht aufteilen!")
+        if not _has_real_progress(new_parts):
+            logger.error(f"[{job_id}] Konnte Teil {current_file} trotz mehrerer Versuche nicht weiter verkleinern!")
             if new_parts:
                 verified_parts.extend(new_parts)
             else:
