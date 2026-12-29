@@ -367,9 +367,30 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("-sn", cmd)
             self.assertIn("-dn", cmd)
             self.assertIn("-max_muxing_queue_size", cmd)
-            self.assertIn("4096", cmd)
+            self.assertIn("1024", cmd)
             self.assertIn("-avoid_negative_ts", cmd)
             self.assertIn("+genpts+discardcorrupt", cmd)
+
+            # 1b. Speicherschonender Chunk-Split (-ss/-t pro Teil)
+            chunk_cmds = []
+
+            async def _fake_chunk_exec(*c, **kw):
+                chunk_cmds.append(list(c))
+                Path(c[-1]).write_bytes(b"chunk-data")
+                return _FakeProc(0, [])
+
+            with mock.patch("asyncio.create_subprocess_exec", side_effect=_fake_chunk_exec):
+                c_parts = await media_utils.run_ffmpeg_chunked_split(
+                    os.path.join(td, "big8gb.mp4"),
+                    os.path.join(td, "chunk_%03d.mp4"),
+                    1800.0,
+                    5400.0,
+                    "job-8gb-chunk",
+                )
+            self.assertEqual(len(c_parts), 3)
+            self.assertIn("-ss", chunk_cmds[0])
+            self.assertIn("-t", chunk_cmds[0])
+            self.assertNotIn("-t", chunk_cmds[-1])
 
             # 2. Fehlerfall: Fehlermeldung zeigt das Ende (nicht das Banner am Anfang)
             many_lines = [f"noise line {i}\n".encode() for i in range(250)] + [b"ACTUAL_ROOT_CAUSE_ERROR\n"]

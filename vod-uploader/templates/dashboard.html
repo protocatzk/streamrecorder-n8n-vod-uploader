@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/dashboard.css?v=20261220b">
+  <link rel="stylesheet" href="/voduploader/static/dashboard.css?v=20261229a">
 </head>
 <body>
   <header class="topbar">
@@ -45,36 +45,71 @@
   <main class="container">
     <!-- KPI Strip -->
     <section class="kpi-grid" aria-label="Kennzahlen">
-      <div class="kpi-card">
-        <div class="kpi-label">Uploader</div>
+      <div class="kpi-card kpi-card--status">
+        <div class="kpi-head">
+          <div class="kpi-label">Uploader</div>
+          <span class="kpi-icon kpi-icon--ok" aria-hidden="true">●</span>
+        </div>
         <div class="kpi-value kpi-ok" id="botStatus">Online</div>
         <div class="kpi-hint" id="activeSummaryHint">Bereit für neue Jobs</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Warteschlange</div>
+      <div class="kpi-card kpi-card--queue">
+        <div class="kpi-head">
+          <div class="kpi-label">Warteschlange</div>
+          <span class="kpi-icon" aria-hidden="true">☰</span>
+        </div>
         <div class="kpi-value" id="queueCount">0 Jobs</div>
         <div class="kpi-hint" id="historySummaryHint">0 in dieser Session</div>
       </div>
-      <a class="kpi-card kpi-link" href="/voduploader/topics">
-        <div class="kpi-label">Topics gemappt</div>
+      <a class="kpi-card kpi-link kpi-card--topics" href="/voduploader/topics">
+        <div class="kpi-head">
+          <div class="kpi-label">Topics gemappt</div>
+          <span class="kpi-icon" aria-hidden="true">#</span>
+        </div>
         <div class="kpi-value" id="topicCount">–</div>
         <div class="kpi-hint">Verwalten →</div>
       </a>
-      <a class="kpi-card kpi-link" href="/voduploader/settings#sec-disk_guard">
-        <div class="kpi-label">Speicher frei</div>
+      <a class="kpi-card kpi-link kpi-card--disk" href="/voduploader/settings#sec-disk_guard">
+        <div class="kpi-head">
+          <div class="kpi-label">Speicher frei</div>
+          <span class="kpi-icon" aria-hidden="true">⛁</span>
+        </div>
         <div class="kpi-value" id="diskFree">–</div>
+        <div class="kpi-bar" aria-hidden="true"><div class="kpi-bar-fill" id="diskProgressFill" style="width: 0%"></div></div>
         <div class="kpi-hint" id="diskHint">Prüfe Festplatte…</div>
       </a>
-      <a class="kpi-card kpi-link" href="/voduploader/settings#sec-cookies">
-        <div class="kpi-label">Cookies</div>
+      <a class="kpi-card kpi-link kpi-card--cookies" href="/voduploader/settings#sec-cookies">
+        <div class="kpi-head">
+          <div class="kpi-label">Cookies</div>
+          <span class="kpi-icon" aria-hidden="true">🔑</span>
+        </div>
         <div class="kpi-value" id="cookieLightSummary">–</div>
         <div class="kpi-hint" id="pollerSummaryHint">Poller werden geladen…</div>
       </a>
     </section>
 
+    <!-- View Switcher -->
+    <div class="view-bar" role="tablist" aria-label="Dashboard-Ansicht wählen">
+      <button type="button" class="view-tab is-active" data-view="ops" role="tab" aria-selected="true">
+        <span>Live-Betrieb</span>
+        <span class="tab-badge tab-badge-err" id="tabBadgeFailed" style="display: none;">0</span>
+      </button>
+      <button type="button" class="view-tab" data-view="sources" role="tab" aria-selected="false">
+        <span>Quellen &amp; Poller</span>
+        <span class="tab-badge" id="tabBadgeSources" style="display: none;">0</span>
+      </button>
+      <button type="button" class="view-tab" data-view="logs" role="tab" aria-selected="false">
+        <span>Verlauf &amp; Logs</span>
+        <span class="tab-badge tab-badge-err" id="tabBadgeErrors" style="display: none;">0</span>
+      </button>
+      <button type="button" class="view-tab" data-view="all" role="tab" aria-selected="false">
+        <span>Alle Sektionen</span>
+      </button>
+    </div>
+
     <!-- Primary: Active Upload + Queue -->
-    <section class="primary-grid" aria-label="Aktive Verarbeitung">
-      <article class="panel">
+    <section class="primary-grid" data-section="ops" aria-label="Aktive Verarbeitung">
+      <article class="panel" id="activeUploadPanel">
         <header class="panel-header">
           <div class="panel-title-wrap">
             <h2 class="panel-title">Aktiver Upload</h2>
@@ -108,7 +143,7 @@
     </section>
 
     <!-- Persistent Jobs & Retry Queue (#11) -->
-    <section class="panel panel-spaced" aria-label="Jobs und Wiederaufnahme">
+    <section class="panel panel-spaced" data-section="ops" aria-label="Jobs und Wiederaufnahme">
       <header class="panel-header panel-header-wrap">
         <div class="panel-title-wrap">
           <h2 class="panel-title">Jobs &amp; Wiederaufnahme</h2>
@@ -149,7 +184,7 @@
     </section>
 
     <!-- Sources Grid: Streamrecorder + RSS -->
-    <section class="sources-grid" aria-label="Quellen & Poller">
+    <section class="sources-grid" data-section="sources" aria-label="Quellen & Poller">
       <article class="panel">
         <header class="panel-header panel-header-wrap">
           <div class="panel-title-wrap">
@@ -236,7 +271,7 @@
     </section>
 
     <!-- Optional n8n Legacy Triggers -->
-    <section class="panel panel-spaced" id="n8nCard" style="display: none;">
+    <section class="panel panel-spaced" data-section="sources" id="n8nCard" style="display: none;">
       <header class="panel-header panel-header-wrap">
         <div class="panel-title-wrap">
           <h2 class="panel-title">n8n-Workflows (Legacy)</h2>
@@ -248,7 +283,7 @@
     </section>
 
     <!-- History Table -->
-    <section class="panel panel-spaced" aria-label="Verlauf">
+    <section class="panel panel-spaced" data-section="logs" aria-label="Verlauf">
       <header class="panel-header">
         <div class="panel-title-wrap">
           <h2 class="panel-title">Kürzlich archivierte VODs</h2>
@@ -277,7 +312,7 @@
     </section>
 
     <!-- Live Logs -->
-    <section class="panel" aria-label="Live-Logs">
+    <section class="panel" data-section="logs" id="logsPanel" aria-label="Live-Logs">
       <header class="panel-header panel-header-wrap">
         <div class="panel-title-wrap">
           <h2 class="panel-title">Live-Logs</h2>
@@ -289,11 +324,13 @@
           </div>
         </div>
         <div class="panel-actions">
+          <input type="search" id="logSearchInput" class="filter-input log-search-input" placeholder="Logs filtern (Job-ID, ffmpeg…)" aria-label="Logs durchsuchen">
           <label class="toggle-chip">
             <input type="checkbox" id="autoScrollToggle" checked>
             <span>Auto-Scroll</span>
           </label>
-          <button type="button" class="btn btn-ghost btn-sm" id="clearLogsBtn">Ansicht leeren</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="copyLogsBtn" title="Sichtbare Logs kopieren">Kopieren</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="clearLogsBtn">Leeren</button>
         </div>
       </header>
       <div class="logs-console" id="logsConsole">
@@ -304,7 +341,7 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/voduploader/static/common.js?v=20261220b"></script>
-  <script src="/voduploader/static/dashboard.js?v=20261220b"></script>
+  <script src="/voduploader/static/common.js?v=20261229a"></script>
+  <script src="/voduploader/static/dashboard.js?v=20261229a"></script>
 </body>
 </html>

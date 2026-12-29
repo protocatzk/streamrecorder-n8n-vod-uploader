@@ -2,7 +2,9 @@ let sseSource = null;
 let lastLogs = [];
 let lastLogsSignature = '';
 let logLevelFilter = 'ALL';
+let logSearchQuery = '';
 let clearedLogCount = 0;
+let currentView = 'ops';
 let channelUsername = '';
 let n8nButtonsRendered = false;
 let lastJobs = [];
@@ -52,10 +54,12 @@ function formatTs(ts) {
 
 function renderActiveJob(job) {
   const container = document.getElementById('activeJobContainer');
+  const panel = document.getElementById('activeUploadPanel');
   const badge = document.getElementById('activeBadge');
   const hint = document.getElementById('activeSummaryHint');
 
   if (!job) {
+    if (panel) panel.classList.remove('panel-active-live');
     badge.className = 'badge badge-idle';
     badge.innerText = 'IDLE';
     if (hint) hint.innerText = 'Bereit für neue Jobs';
@@ -71,6 +75,7 @@ function renderActiveJob(job) {
     return;
   }
 
+  if (panel) panel.classList.add('panel-active-live');
   badge.className = 'badge badge-live';
   badge.innerText = job.stage === 'cancelling' ? 'ABBRUCH' : 'AKTIV';
   const pct = Math.max(0, Math.min(100, Number(job.pct) || 0));
@@ -227,19 +232,37 @@ function renderHistory(history) {
   }).join('');
 }
 
+function getVisibleLogs(logs) {
+  const q = logSearchQuery.trim().toLowerCase();
+  return logs.slice(clearedLogCount).filter(line => {
+    if (logLevelFilter !== 'ALL' && (line.level || 'INFO').toUpperCase() !== logLevelFilter) {
+      return false;
+    }
+    if (q) {
+      const hay = `${line.time || ''} ${line.level || ''} ${line.message || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 function renderLogs(logs) {
   const safeLogs = Array.isArray(logs) ? logs : [];
-  const sig = `${safeLogs.length}:${safeLogs.length ? safeLogs[safeLogs.length - 1].time + safeLogs[safeLogs.length - 1].message : ''}:${logLevelFilter}:${clearedLogCount}`;
+  const sig = `${safeLogs.length}:${safeLogs.length ? safeLogs[safeLogs.length - 1].time + safeLogs[safeLogs.length - 1].message : ''}:${logLevelFilter}:${logSearchQuery}:${clearedLogCount}`;
   if (sig === lastLogsSignature) return;
   lastLogs = safeLogs;
   lastLogsSignature = sig;
 
+  const errorCount = safeLogs.slice(clearedLogCount).filter(l => (l.level || '').toUpperCase() === 'ERROR').length;
+  const errBadge = document.getElementById('tabBadgeErrors');
+  if (errBadge) {
+    errBadge.style.display = errorCount > 0 ? 'inline-flex' : 'none';
+    errBadge.innerText = String(errorCount);
+  }
+
   const consoleEl = document.getElementById('logsConsole');
   const autoScroll = document.getElementById('autoScrollToggle')?.checked ?? true;
-  const visible = safeLogs.slice(clearedLogCount).filter(line => {
-    if (logLevelFilter === 'ALL') return true;
-    return (line.level || 'INFO').toUpperCase() === logLevelFilter;
-  });
+  const visible = getVisibleLogs(safeLogs);
 
   if (visible.length === 0) {
     consoleEl.innerHTML = '<div class="log-placeholder">Keine Log-Einträge für diesen Filter.</div>';
@@ -604,11 +627,17 @@ function triggerN8n(name, btn) {
 function renderDisk(disk) {
   const valEl = document.getElementById('diskFree');
   const hintEl = document.getElementById('diskHint');
+  const barEl = document.getElementById('diskProgressFill');
   if (!valEl || !hintEl || !disk) return;
   const freeGb = Number(disk.free_gb || 0).toFixed(1);
+  const usedPct = Math.max(0, Math.min(100, Number(disk.used_pct || 0)));
   valEl.innerText = `${freeGb} GiB`;
   valEl.className = 'kpi-value ' + (disk.low ? 'kpi-err' : (Number(disk.free_pct) < 20 ? 'kpi-warn' : 'kpi-ok'));
-  hintEl.innerText = `${disk.used_pct}% belegt · Min ${disk.min_free_gb ?? 5} GiB`;
+  hintEl.innerText = `${usedPct}% belegt · Min ${disk.min_free_gb ?? 5} GiB`;
+  if (barEl) {
+    barEl.style.width = `${usedPct}%`;
+    barEl.className = 'kpi-bar-fill' + (disk.low ? ' is-err' : (Number(disk.free_pct) < 20 ? ' is-warn' : ''));
+  }
 }
 
 function renderCookieSummary(summary) {
@@ -743,6 +772,47 @@ function applyDashboardData(data) {
   if (data.streamrecorder !== undefined) renderStreamrecorder(data.streamrecorder);
   if (data.n8n_workflows !== undefined) renderN8nButtons(data.n8n_workflows);
   updatePollerSummary(data);
+  updateViewBadges(data);
+}
+
+function updateViewBadges(data) {
+  const jobs = Array.isArray(data.jobs) ? data.jobs : lastJobs;
+  const failedCount = jobs.filter(j => ['failed', 'paused'].includes((j.status || '').toLowerCase())).length;
+  const failedBadge = document.getElementById('tabBadgeFailed');
+  if (failedBadge) {
+    failedBadge.style.display = failedCount > 0 ? 'inline-flex' : 'none';
+    failedBadge.innerText = String(failedCount);
+  }
+  const rssFailed = Number(data.rss?.counts?.failed || 0) + Number(data.rss?.counts?.retry || 0);
+  const srcBadge = document.getElementById('tabBadgeSources');
+  if (srcBadge) {
+    srcBadge.style.display = rssFailed > 0 ? 'inline-flex' : 'none';
+    srcBadge.innerText = String(rssFailed);
+  }
+}
+
+function applyDashboardView(view) {
+  const valid = ['ops', 'sources', 'logs', 'all'];
+  currentView = valid.includes(view) ? view : 'ops';
+  try {
+    localStorage.setItem('vod_dashboard_view', currentView);
+  } catch (e) {}
+
+  document.querySelectorAll('.view-tab[data-view]').forEach(btn => {
+    const active = btn.dataset.view === currentView;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  document.querySelectorAll('[data-section]').forEach(sec => {
+    const show = currentView === 'all' || sec.dataset.section === currentView;
+    sec.classList.toggle('is-view-hidden', !show);
+  });
+
+  const logsPanel = document.getElementById('logsPanel');
+  if (logsPanel) {
+    logsPanel.classList.toggle('logs-expanded', currentView === 'logs');
+  }
 }
 
 async function refreshStatus() {
@@ -796,6 +866,31 @@ function bindEvents() {
     clearedLogCount = lastLogs.length;
     lastLogsSignature = '';
     renderLogs(lastLogs);
+  });
+
+  document.getElementById('copyLogsBtn')?.addEventListener('click', async () => {
+    const visible = getVisibleLogs(lastLogs);
+    const text = visible.map(l => `${l.time || ''} ${(l.level || 'INFO').toUpperCase()} ${l.message || ''}`).join('\n');
+    if (!text) {
+      showToast('Keine sichtbaren Logs zum Kopieren.', 'warn');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${visible.length} Log-Zeilen kopiert.`, 'ok');
+    } catch (e) {
+      showToast('Kopieren fehlgeschlagen (Zwischenablage blockiert).', 'err');
+    }
+  });
+
+  document.getElementById('logSearchInput')?.addEventListener('input', e => {
+    logSearchQuery = e.target.value || '';
+    lastLogsSignature = '';
+    renderLogs(lastLogs);
+  });
+
+  document.querySelectorAll('.view-tab[data-view]').forEach(btn => {
+    btn.addEventListener('click', () => applyDashboardView(btn.dataset.view || 'ops'));
   });
 
   document.querySelectorAll('.seg-btn[data-level]').forEach(btn => {
@@ -865,5 +960,10 @@ window.cancelJob = cancelJob;
 window.triggerN8n = triggerN8n;
 
 bindEvents();
+try {
+  applyDashboardView(localStorage.getItem('vod_dashboard_view') || 'ops');
+} catch (e) {
+  applyDashboardView('ops');
+}
 refreshStatus();
 connectSSE();
