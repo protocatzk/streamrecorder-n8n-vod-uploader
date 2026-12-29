@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import glob
 import html
 import logging
@@ -224,6 +225,19 @@ async def download_file(
         raise
 
 
+async def _drain_stream_tail(stream, max_lines: int = 200) -> str:
+    """Liest einen Subprozess-Stream zeilenweise und behaelt nur die letzten Zeilen im RAM."""
+    if stream is None:
+        return ""
+    tail: collections.deque[str] = collections.deque(maxlen=max_lines)
+    while True:
+        line = await stream.readline()
+        if not line:
+            break
+        tail.append(line.decode("utf-8", errors="ignore").rstrip("\r\n"))
+    return "\n".join(tail)
+
+
 async def run_ffmpeg_segment(
     file_path: str,
     output_pattern: str,
@@ -234,24 +248,34 @@ async def run_ffmpeg_segment(
 ) -> list[str]:
     cmd = [
         "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-loglevel", "warning",
+        "-fflags", "+genpts+discardcorrupt",
+        "-err_detect", "ignore_err",
         "-threads", str(ffmpeg_threads),
         "-y",
         "-i", file_path,
+        "-map", "0:v:0",
+        "-map", "0:a?",
+        "-sn",
+        "-dn",
         "-c", "copy",
-        "-map", "0",
+        "-max_muxing_queue_size", "4096",
         "-f", "segment",
         "-segment_time", f"{segment_time:.2f}",
         "-reset_timestamps", "1",
+        "-avoid_negative_ts", "make_zero",
         output_pattern,
     ]
     logger.info(f"[{job_id}] Starte ffmpeg-Segmentierung mit segment_time={segment_time:.1f}s...")
     proc = await asyncio.create_subprocess_exec(
         *cmd,
-        stdout=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout_task = asyncio.create_task(proc.stdout.read())
-    stderr_task = asyncio.create_task(proc.stderr.read())
+    stderr_task = asyncio.create_task(_drain_stream_tail(proc.stderr, max_lines=200))
     try:
         while proc.returncode is None:
             try:
@@ -262,19 +286,28 @@ async def run_ffmpeg_segment(
     except BaseException:
         if proc.returncode is None:
             proc.kill()
-        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+        await asyncio.gather(stderr_task, return_exceptions=True)
         await proc.wait()
         raise
 
-    await stdout_task
-    stderr = await stderr_task
+    err_msg = await stderr_task
     if proc.returncode != 0:
-        err_msg = stderr.decode("utf-8", errors="ignore")
-        logger.error(f"[{job_id}] ffmpeg-Fehler: {err_msg}")
-        raise Exception(f"Video-Aufteilung fehlgeschlagen: {err_msg[:200]}")
+        logger.error(f"[{job_id}] ffmpeg-Fehler (rc={proc.returncode}): {err_msg}")
+        tail_msg = err_msg[-500:].strip() if err_msg else f"Exit-Code {proc.returncode}"
+        raise Exception(f"Video-Aufteilung fehlgeschlagen: {tail_msg}")
 
     glob_pattern = output_pattern.replace("%03d", "*")
-    return sorted(glob.glob(glob_pattern))
+    parts: list[str] = []
+    for path in sorted(glob.glob(glob_pattern)):
+        try:
+            if os.path.getsize(path) > 0:
+                parts.append(path)
+            else:
+                logger.warning(f"[{job_id}] Entferne leeres 0-Byte-Segment: {path}")
+                os.remove(path)
+        except OSError:
+            pass
+    return parts
 
 
 async def split_video_to_parts(

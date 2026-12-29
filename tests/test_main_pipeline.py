@@ -1,8 +1,10 @@
 import json
 import os
 import stat
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -318,6 +320,69 @@ class MainPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ok_resp.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(ok_resp.headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(ok_resp.headers.get("Referrer-Policy"), "same-origin")
+
+    async def test_ffmpeg_segment_large_file_flags_tail_error_and_empty_part_cleanup(self) -> None:
+        import media_utils
+
+        captured_cmds = []
+
+        class _FakeStderr:
+            def __init__(self, lines):
+                self._lines = list(lines)
+
+            async def readline(self):
+                return self._lines.pop(0) if self._lines else b""
+
+        class _FakeProc:
+            def __init__(self, rc, stderr_lines):
+                self.returncode = rc
+                self.stderr = _FakeStderr(stderr_lines)
+
+            async def wait(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        # 1. Erfolgsfall: prueft Flags & entfernt 0-Byte-Segment
+        with tempfile.TemporaryDirectory(prefix="ffmpeg_seg_test_") as td:
+            out_pat = os.path.join(td, "part_%03d.mp4")
+
+            async def _fake_exec_ok(*cmd, **kw):
+                captured_cmds.append(list(cmd))
+                Path(os.path.join(td, "part_000.mp4")).write_bytes(b"video-data")
+                Path(os.path.join(td, "part_001.mp4")).write_bytes(b"")
+                return _FakeProc(0, [b"warning line\n"])
+
+            with mock.patch("asyncio.create_subprocess_exec", side_effect=_fake_exec_ok):
+                parts = await media_utils.run_ffmpeg_segment(
+                    os.path.join(td, "big.mp4"), out_pat, 1800.0, "job-8gb"
+                )
+            self.assertEqual(len(parts), 1)
+            self.assertTrue(parts[0].endswith("part_000.mp4"))
+            self.assertFalse(os.path.exists(os.path.join(td, "part_001.mp4")))
+            cmd = captured_cmds[0]
+            self.assertIn("0:v:0", cmd)
+            self.assertIn("0:a?", cmd)
+            self.assertIn("-sn", cmd)
+            self.assertIn("-dn", cmd)
+            self.assertIn("-max_muxing_queue_size", cmd)
+            self.assertIn("4096", cmd)
+            self.assertIn("-avoid_negative_ts", cmd)
+            self.assertIn("+genpts+discardcorrupt", cmd)
+
+            # 2. Fehlerfall: Fehlermeldung zeigt das Ende (nicht das Banner am Anfang)
+            many_lines = [f"noise line {i}\n".encode() for i in range(250)] + [b"ACTUAL_ROOT_CAUSE_ERROR\n"]
+
+            async def _fake_exec_fail(*cmd, **kw):
+                return _FakeProc(1, many_lines)
+
+            with mock.patch("asyncio.create_subprocess_exec", side_effect=_fake_exec_fail):
+                with self.assertRaises(Exception) as ctx:
+                    await media_utils.run_ffmpeg_segment(
+                        os.path.join(td, "big.mp4"), out_pat, 1800.0, "job-8gb-err"
+                    )
+            self.assertIn("ACTUAL_ROOT_CAUSE_ERROR", str(ctx.exception))
 
 
 if __name__ == "__main__":
