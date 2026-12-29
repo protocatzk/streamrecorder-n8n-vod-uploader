@@ -8,6 +8,35 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
+
+
+class Progress:
+    def __init__(self):
+        self.stage = ""
+        self.changed = time.monotonic()
+        self.printed = self.changed
+
+    def update(self, stage, *, announce=True):
+        self.stage = stage
+        self.changed = time.monotonic()
+        if announce:
+            self.report()
+
+    def report(self):
+        self.printed = time.monotonic()
+        elapsed = int(self.printed - self.changed)
+        suffix = f" – seit {elapsed} s kein neuer Fortschritt" if elapsed >= 10 else ""
+        print(f"[{time.strftime('%H:%M:%S')}] {self.stage}{suffix}", flush=True)
+
+    async def monitor(self):
+        while True:
+            await asyncio.sleep(1)
+            if time.monotonic() - self.printed >= 10:
+                self.report()
+
+
+progress = Progress()
 
 
 def identify(message):
@@ -40,7 +69,9 @@ async def duplicates(client, messages):
         return []
     seen = set()
     remove = []
-    for msg in reversed(tail):
+    for index, msg in enumerate(reversed(tail), 1):
+        progress.update(f"Aufnahme {key[0]}: lade Clip {index}/{len(tail)} zum Vergleich",
+                        announce=index == 1 or index % 10 == 0)
         data = await client.download_media(msg, file=bytes)
         if not data or len(data) != msg.file.size:
             raise RuntimeError(f"Unvollständiger Download von Nachricht {msg.id}")
@@ -67,15 +98,22 @@ async def collect_plans(client, entities, args):
     plans = []
     for cid, entity in entities.items():
         groups = {}
+        count = 0
+        progress.update(f"Chat {cid}: lese Verlauf …")
         async for msg in client.iter_messages(entity, limit=args.limit):
+            count += 1
             label = identify(msg)
             if label and label[2] >= 4 and (not args.recording or label[0] == args.recording):
                 groups.setdefault(label[:3], []).append(msg)
+            if count == 1 or count % 100 == 0:
+                progress.update(f"Chat {cid}: {count} Nachrichten gelesen, {len(groups)} Serien gefunden",
+                                announce=count == 1 or count % 1000 == 0)
+        progress.update(f"Chat {cid}: {count} Nachrichten gelesen, prüfe {len(groups)} Serien")
         for key, messages in groups.items():
             ids = await duplicates(client, messages)
             if ids:
                 print(f"Chat {cid}, Aufnahme {key[0]}, {key[1]}, {key[2]} Teile, "
-                      f"bytegleiche Kopien ({len(ids)}): {ids}")
+                      f"bytegleiche Kopien ({len(ids)}): {ids}", flush=True)
                 plans.append((cid, ids))
     return plans
 
@@ -130,14 +168,23 @@ async def run(args):
         raise SystemExit("Bitte numerische Telegram-Channel-IDs (-100…) konfigurieren.")
     client = TelegramClient(StringSession(token), int(os.environ["TELEGRAM_API_ID"]),
                             os.environ["TELEGRAM_API_HASH"])
+    progress.update("Verbinde mit Telegram …")
     await client.connect()
     try:
         if not await client.is_user_authorized():
             raise SystemExit("Telegram-Session nicht autorisiert.")
-        entities = {d.id: d.entity async for d in client.iter_dialogs() if d.id in chats}
+        progress.update("Suche konfigurierte Chats …")
+        entities = {}
+        async for dialog in client.iter_dialogs():
+            if dialog.id in chats:
+                entities[dialog.id] = dialog.entity
+                progress.update(f"{len(entities)}/{len(chats)} Chats gefunden")
+                if len(entities) == len(chats):
+                    break
         if any(not isinstance(entities.get(cid), types.Channel) for cid in chats):
             raise SystemExit("Nicht alle Channels/Foren sind in der Benutzer-Session verfügbar.")
         plans = await collect_plans(client, entities, args)
+        progress.update(f"Suche beendet. {sum(len(ids) for _, ids in plans)} Kopien gefunden.")
         if not plans:
             print("Keine sicher erkannten Kopien im geprüften Bereich.")
             return
@@ -153,11 +200,12 @@ async def run(args):
             for cid, ids in plans:
                 for start in range(0, len(ids), 100):
                     batch = ids[start:start+100]
+                    progress.update(f"Chat {cid}: lösche {len(batch)} Kopien …")
                     await client.delete_messages(entities[cid], batch)
                     remaining = await client.get_messages(entities[cid], ids=batch)
                     deleted = set(batch) - {m.id for m in remaining if m}
                     update_index(db, cid, deleted)
-                    print(f"Chat {cid}: {len(deleted)} Löschungen bestätigt.")
+                    progress.update(f"Chat {cid}: {len(deleted)} Löschungen bestätigt.")
                     if len(deleted) != len(batch):
                         raise RuntimeError("Nicht alle Löschungen bestätigt.")
         finally:
@@ -188,5 +236,18 @@ def parse_args(argv=None):
     return args
 
 
+async def main(args):
+    mode = "Anmeldung" if args.login else "Löschlauf" if args.apply else "Vorschau"
+    progress.update(f"{mode} gestartet. Lade Telegram-Session …")
+    if args.login:
+        return await run(args)
+    monitor = asyncio.create_task(progress.monitor())
+    try:
+        await run(args)
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+
+
 if __name__ == "__main__":
-    asyncio.run(run(parse_args()))
+    asyncio.run(main(parse_args()))

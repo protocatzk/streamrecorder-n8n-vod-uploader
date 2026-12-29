@@ -72,3 +72,13 @@ def test_login_is_separate_from_cleanup():
     for flag in ("--all", "--apply"):
         with pytest.raises(SystemExit):
             parse_args(["--login", flag])
+
+
+def test_progress_reports_stalled_stage(monkeypatch, capsys):
+    import cleanup_mini_parts as cleanup
+
+    progress = cleanup.Progress()
+    progress.update("100 Nachrichten gelesen", announce=False)
+    monkeypatch.setattr(cleanup.time, "monotonic", lambda: progress.changed + 12)
+    progress.report()
+    assert "100 Nachrichten gelesen – seit 12 s kein neuer Fortschritt" in capsys.readouterr().out
