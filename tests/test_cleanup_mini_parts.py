@@ -82,3 +82,28 @@ def test_progress_reports_stalled_stage(monkeypatch, capsys):
     monkeypatch.setattr(cleanup.time, "monotonic", lambda: progress.changed + 12)
     progress.report()
     assert "100 Nachrichten gelesen – seit 12 s kein neuer Fortschritt" in capsys.readouterr().out
+
+
+async def test_today_includes_midnight_and_stops_in_each_chat():
+    from datetime import timedelta, timezone
+    from cleanup_mini_parts import collect_plans, parse_args
+
+    args = parse_args(["--all", "--today", "--apply"])
+    assert args.since.tzinfo.key == "Europe/Berlin"
+    assert args.since.time().isoformat() == "00:00:00"
+    midnight = args.since.astimezone(timezone.utc)
+
+    async def history(entity, limit):
+        assert limit is None
+        for msg in reversed(series()):
+            msg.date = midnight
+            if entity == "forum" and msg.id == 1:
+                msg.date -= timedelta(seconds=1)
+            yield msg
+        yield SimpleNamespace(date=midnight - timedelta(seconds=1))
+        raise AssertionError("Verlauf vor Mitternacht weitergelesen")
+
+    client = SimpleNamespace(iter_messages=history, download_media=AsyncMock(return_value=b"clip"))
+    plans = await collect_plans(client, {-1: "channel", -2: "forum"}, args)
+    assert plans == [(-1, list(range(5, 31)))]
+    assert parse_args(["--all"]).since is None

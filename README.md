@@ -361,6 +361,18 @@ Der Uploader verwendet weiterhin seine bisherige Anmeldung.
 docker compose exec vod_uploader python cleanup_mini_parts.py --login
 ```
 
+Für alle konfigurierten Chats ab heute 00:00 Uhr Berliner Zeit zunächst die
+Vorschau starten. Die zweite Zeile löscht bestätigte Kopien unwiderruflich.
+
+```bash
+docker compose exec vod_uploader python cleanup_mini_parts.py --all --today
+docker compose exec vod_uploader python cleanup_mini_parts.py --all --today --apply
+```
+
+Maßgeblich ist der Versandzeitpunkt im jeweiligen Telegram-Chat. Die Grenze
+wird bei jedem Start neu bestimmt. Serien mit Teilen vor Mitternacht werden
+als unvollständig übersprungen.
+
 Im Verzeichnis `vod-uploader` nach dem Deployment den gesamten Verlauf aller
 konfigurierten Channels und des Forums prüfen. Die Benutzersession muss Zugriff
 auf alle Chats haben. Der vollständige Scan kann bei großen Archiven lange dauern.

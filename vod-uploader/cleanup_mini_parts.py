@@ -1,5 +1,7 @@
 """Find repeated trailing Streamrecorder clips in Telegram channels and forums."""
 import argparse
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import asyncio
 import hashlib
 import json
@@ -96,11 +98,16 @@ def update_index(db, chat, removed):
 
 async def collect_plans(client, entities, args):
     plans = []
+    if args.since:
+        progress.update(f"Nur Telegram-Nachrichten ab {args.since:%d.%m.%Y %H:%M %Z} (Europe/Berlin)")
     for cid, entity in entities.items():
         groups = {}
         count = 0
         progress.update(f"Chat {cid}: lese Verlauf …")
         async for msg in client.iter_messages(entity, limit=args.limit):
+            # Telethon liefert den Verlauf standardmäßig vom neuesten Eintrag abwärts.
+            if args.since and msg.date < args.since:
+                break
             count += 1
             label = identify(msg)
             if label and label[2] >= 4 and (not args.recording or label[0] == args.recording):
@@ -220,9 +227,15 @@ def parse_args(argv=None):
     scope.add_argument("--login", action="store_true", help="Separate Benutzersession für die Bereinigung anlegen")
     scope.add_argument("--recording", type=int, help="Nur diese Recording-ID prüfen")
     scope.add_argument("--all", action="store_true", help="Alle Aufnahmen im gesamten Verlauf prüfen")
+    parser.add_argument("--today", action="store_true", help="Nur Nachrichten ab heute 00:00 Uhr (Europe/Berlin)")
     parser.add_argument("--limit", type=int, help="Nur die neuesten N Nachrichten pro Chat prüfen")
     parser.add_argument("--apply", action="store_true", help="Erkannte Kopien unwiderruflich löschen")
     args = parser.parse_args(argv)
+    if args.login and args.today:
+        parser.error("--today ist bei der Anmeldung nicht verfügbar")
+    args.since = (datetime.now(ZoneInfo("Europe/Berlin")).replace(
+        hour=0, minute=0, second=0, microsecond=0, fold=0
+    ) if args.today else None)
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit muss positiv sein")
     if args.apply and not (args.all or args.recording):
@@ -231,7 +244,7 @@ def parse_args(argv=None):
         if args.recording <= 0:
             parser.error("Recording-ID muss positiv sein")
         args.recording = str(args.recording)
-    if not args.all and args.limit is None:
+    if not args.all and not args.today and args.limit is None:
         args.limit = 5000
     return args
 
