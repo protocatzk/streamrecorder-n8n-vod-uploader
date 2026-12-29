@@ -62,3 +62,13 @@ def test_bulk_cli_scope():
     for argv in (["--apply"], ["--all", "--recording", "123"], ["--limit", "-1"]):
         with pytest.raises(SystemExit):
             parse_args(argv)
+
+
+def test_login_is_separate_from_cleanup():
+    import pytest
+    from cleanup_mini_parts import parse_args
+
+    assert parse_args(["--login"]).login
+    for flag in ("--all", "--apply"):
+        with pytest.raises(SystemExit):
+            parse_args(["--login", flag])

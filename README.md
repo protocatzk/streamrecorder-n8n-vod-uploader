@@ -351,6 +351,16 @@ mitgeliefert.
 
 ### Wiederholte Mini-Clips im Telegram-Archiv bereinigen
 
+Falls keine Benutzersession konfiguriert ist, im Verzeichnis `vod-uploader` einmal
+mit einem Telegram-Benutzerkonto anmelden. Telefonnummer, Code und ggf. 2FA-Passwort
+nur im eigenen Terminal eingeben. Die separate Sitzung bleibt in
+`session_data/mini_cleanup_user.session` und hat für dieses Skript Vorrang.
+Der Uploader verwendet weiterhin seine bisherige Anmeldung.
+
+```bash
+docker compose exec vod_uploader python cleanup_mini_parts.py --login
+```
+
 Im Verzeichnis `vod-uploader` nach dem Deployment den gesamten Verlauf aller
 konfigurierten Channels und des Forums prüfen. Die Benutzersession muss Zugriff
 auf alle Chats haben. Der vollständige Scan kann bei großen Archiven lange dauern.

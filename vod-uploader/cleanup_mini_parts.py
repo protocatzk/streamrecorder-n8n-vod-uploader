@@ -83,12 +83,30 @@ async def collect_plans(client, entities, args):
 async def run(args):
     from telethon import TelegramClient, types
     from telethon.sessions import StringSession
-    token = os.getenv("TELEGRAM_USER_SESSION_STRING", "").strip()
+    dedicated = Path(os.getenv("BOT_SESSION_FILE") or "/app/session_data/vod_bot_session").with_name(
+        "mini_cleanup_user.session"
+    )
+    if args.login:
+        os.umask(0o077)
+        dedicated.parent.mkdir(parents=True, exist_ok=True)
+        client = TelegramClient(str(dedicated), int(os.environ["TELEGRAM_API_ID"]),
+                                os.environ["TELEGRAM_API_HASH"])
+        try:
+            await client.start(phone=lambda: input("Telegram-Telefonnummer mit Ländervorwahl: ").strip())
+            if (await client.get_me()).bot:
+                raise SystemExit("Bitte ein Benutzerkonto verwenden.")
+            print("Benutzersession gespeichert. Vorschau mit --all starten.")
+        finally:
+            await client.disconnect()
+        return
+    token = "" if dedicated.is_file() else os.getenv("TELEGRAM_USER_SESSION_STRING", "").strip()
     if not token:
         # Read a snapshot so the running uploader keeps its own session database.
         filename = os.getenv("TELEGRAM_USER_SESSION_FILE", "").strip()
+        if dedicated.is_file():
+            filename = str(dedicated)
         if not filename:
-            raise SystemExit("Eine Telegram-Benutzersession ist erforderlich.")
+            raise SystemExit("Einmal anmelden: docker compose exec vod_uploader python cleanup_mini_parts.py --login")
         from telethon.sessions import SQLiteSession
         path = Path(filename if filename.endswith(".session") else filename + ".session")
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +169,7 @@ async def run(args):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--login", action="store_true", help="Separate Benutzersession für die Bereinigung anlegen")
     scope.add_argument("--recording", type=int, help="Nur diese Recording-ID prüfen")
     scope.add_argument("--all", action="store_true", help="Alle Aufnahmen im gesamten Verlauf prüfen")
     parser.add_argument("--limit", type=int, help="Nur die neuesten N Nachrichten pro Chat prüfen")
