@@ -4,10 +4,18 @@ Alle wesentlichen Änderungen an der öffentlichen VOD-Suchseite.
 
 ## [2026-12-30] – Gemeinsame Streamer- und Topic-Suche
 
-- Vier Ansichten bündeln VODs, Streamer, Merkliste und Statistik. Alte Links für Topics, Neueste, Mehrteiler und Ohne Topic bleiben nutzbar.
-- Die Streamer-Karten zeigen auch leere Topics, Aliase, Gesamtdauer und Links zu Telegram und RSS. Die Suche schlägt Streamer, Aliase und einzelne VODs vor.
-- Teile, Topic-Zuordnung und Minutengrenzen gelten auch für Filter-RSS und CSV-/JSON-Exporte.
-- Die Merkliste speichert VODs, Streamer und benannte Filter lokal im Browser.
+### Neu
+- **Gemeinsame Übersicht.** Der Tab **Streamer** enthält auch Telegram-Topics ohne VODs und Streamer ohne Topic. Die Karten zeigen Aliase, Plattformen, VOD-Anzahl, Gesamtdauer und Speichergröße. Je nach Verfügbarkeit führen Links zu den VODs, zum Telegram-Topic und zum RSS-Feed.
+- **Erweiterte Merkliste.** Neben VODs lassen sich nun auch Streamer und benannte Filter lokal im Browser speichern.
+- **Neue Filter.** Die VOD-Suche unterstützt Filter für Einzelvideos und Mehrteiler, VODs mit oder ohne Topic sowie Mindest- und Höchstdauer in Minuten. Die Schnellauswahl für den Zeitraum enthält jetzt **Heute**.
+
+### Verbessert
+- **Navigation.** Die vier Tabs **VODs**, **Streamer**, **Merkliste** und **Statistik** ersetzen die bisherigen acht Tabs. **Neueste** ist jetzt eine Sortieroption. **Mehrteiler** und **Ohne Topic** stehen als VOD-Filter zur Verfügung.
+- **Suchvorschläge.** Die Suche gruppiert Vorschläge nach Streamern, Aliasen und einzelnen VODs. Auch der Suchoperator `streamer:` berücksichtigt Aliase.
+- **Direktlinks und Exporte.** Die neuen Filter gelten auch für geteilte Links, RSS-Feeds sowie CSV- und JSON-Exporte. Bestehende Links zu früheren Tabs öffnen die entsprechende Ansicht mit den passenden Filtern oder der bisherigen Sortierung.
+
+### Behoben
+- **Gleichnamige Topics.** Die Übersicht unterscheidet Topics anhand ihrer Telegram-ID. Topics mit identischem Anzeigenamen behalten dadurch eigene Karten, VOD-Zahlen und Links.
 
 ## [2026-12-29] – Suche, Merkliste, Teilen & Performance
 
