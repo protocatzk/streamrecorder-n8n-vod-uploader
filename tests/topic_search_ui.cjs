@@ -65,6 +65,8 @@ async function start(t, query = '', saved = {}, opts = {}) {
     const vods = opts.vods || [];
     const data = {
       rev: 'rev-1',
+      redirect: opts.redirect || null,
+      redirects: opts.redirects || {},
       total: directory ? streamers.length : vods.length,
       results: directory ? (opts.streamers || streamers) : vods,
       profile: request.has('profile') ? profile : null,
@@ -305,4 +307,26 @@ test('live update banner shows when health revision changes', async t => {
   // Dismissed rev stays hidden on subsequent polls
   await w.eval('checkForArchiveUpdate()');
   assert.equal(byId('updateBanner').hidden, true);
+});
+
+test('merged topic redirects normalize URL, show notice and migrate saved favorites', async t => {
+  const {w, byId} = await start(t, 'profile=topic:10', {}, {
+    vods: sampleVods,
+    redirect: {from: 'topic:10', to: 'topic:99', from_topic_id: 10, to_topic_id: 99, target_name: 'Alice Unified'},
+    redirects: {'10': 99},
+    favorites: {
+      vods: {},
+      streamers: [{id: 'topic:10', key: 'alice', name: 'Alice', topic_id: 10, aliases: []}],
+      filters: [{name: 'Alice Filter', params: 'mode=all&profile=topic%3A10&streamer=topic%3A10'}],
+    },
+  });
+  assert.equal(new URLSearchParams(w.location.search).get('profile'), 'topic:99');
+  assert.equal(byId('searchNotice').hidden, false);
+  assert.match(byId('searchNotice').textContent, /#10.*Alice Unified.*#99/);
+  const favs = JSON.parse(w.localStorage.getItem('ra_search_favorites_v1'));
+  assert.equal(favs.streamers[0].topic_id, 99);
+  assert.equal(favs.streamers[0].id, 'topic:99');
+  const filterParams = new URLSearchParams(favs.filters[0].params);
+  assert.equal(filterParams.get('profile'), 'topic:99');
+  assert.equal(filterParams.get('streamer'), 'topic:99');
 });

@@ -5,6 +5,7 @@ from __future__ import annotations
 from aiohttp import web
 
 from auth_utils import build_topic_link
+import topic_merge
 
 
 def count_mapped_topics(topic_manager) -> int:
@@ -294,6 +295,165 @@ def make_topic_handlers(ctx) -> dict:
         ctx.logger.info(f"Topic-Verwaltung: Alias '{name}' entfernt.")
         return web.json_response({"status": "ok"})
 
+    async def handle_topic_merge_preview(request):
+        if not ctx.get_authed_session(request):
+            return ctx._json_error("Unauthorized", 401)
+        if getattr(ctx, "STATE_DB", None) is None:
+            return ctx._json_error("SQLite-Backend nicht aktiv.", 400)
+        try:
+            data = await request.json()
+        except Exception:
+            return ctx._json_error("Ungültige Anfrage.")
+        if not isinstance(data, dict):
+            return ctx._json_error("JSON-Objekt erwartet.")
+        try:
+            chat_id = ctx.resolve_topic_chat(data.get("chat_id"))
+            preview = topic_merge.preview_topic_merge(
+                ctx.STATE_DB,
+                ctx.topic_manager,
+                chat_id,
+                data.get("source_topic_ids"),
+                data.get("target_title", ""),
+            )
+        except ValueError as exc:
+            return ctx._json_error(str(exc), 400)
+        return web.json_response(preview)
+
+    async def handle_topic_merge_start(request):
+        if not ctx.get_authed_session(request):
+            return ctx._json_error("Unauthorized", 401)
+        if getattr(ctx, "STATE_DB", None) is None:
+            return ctx._json_error("SQLite-Backend nicht aktiv.", 400)
+        try:
+            data = await request.json()
+        except Exception:
+            return ctx._json_error("Ungültige Anfrage.")
+        if not isinstance(data, dict):
+            return ctx._json_error("JSON-Objekt erwartet.")
+        try:
+            chat_id = ctx.resolve_topic_chat(data.get("chat_id"))
+            target_title = validate_topic_name(data.get("target_title"))
+            coordinator = getattr(ctx, "topic_merge", topic_merge).merge_coordinator
+            job = await coordinator.start_merge(
+                ctx.STATE_DB,
+                ctx.topic_manager,
+                ctx.state.telegram_client,
+                chat_id,
+                data.get("source_topic_ids"),
+                target_title,
+                topic_index_manager=getattr(ctx, "topic_index_manager", None),
+            )
+        except ValueError as exc:
+            return ctx._json_error(str(exc), 400)
+        except RuntimeError as exc:
+            status = 503 if "Telegram-Client" in str(exc) else 409
+            return ctx._json_error(str(exc), status)
+        except Exception as exc:
+            ctx.logger.error(f"Topic-Merge konnte nicht gestartet werden: {exc}", exc_info=True)
+            return ctx._json_error(f"Topic-Merge fehlgeschlagen: {exc}", 502)
+        return web.json_response({"status": "ok", "job": job}, status=202)
+
+    async def handle_topic_merge_status(request):
+        if not ctx.get_authed_session(request):
+            return ctx._json_error("Unauthorized", 401)
+        if getattr(ctx, "STATE_DB", None) is None:
+            return ctx._json_error("SQLite-Backend nicht aktiv.", 400)
+        chat_id = None
+        if request.query.get("chat_id"):
+            try:
+                chat_id = ctx.resolve_topic_chat(request.query.get("chat_id"))
+            except ValueError as exc:
+                return ctx._json_error(str(exc), 400)
+        coordinator = getattr(ctx, "topic_merge", topic_merge).merge_coordinator
+        return web.json_response(coordinator.get_status(ctx.STATE_DB, chat_id=chat_id))
+
+    async def handle_topic_merge_resume(request):
+        if not ctx.get_authed_session(request):
+            return ctx._json_error("Unauthorized", 401)
+        if getattr(ctx, "STATE_DB", None) is None:
+            return ctx._json_error("SQLite-Backend nicht aktiv.", 400)
+        try:
+            merge_id = int(request.match_info.get("id", "0"))
+        except ValueError:
+            return ctx._json_error("Ungültige Merge-ID.", 400)
+        try:
+            coordinator = getattr(ctx, "topic_merge", topic_merge).merge_coordinator
+            job = await coordinator.resume_merge(
+                ctx.STATE_DB,
+                ctx.topic_manager,
+                ctx.state.telegram_client,
+                merge_id,
+                topic_index_manager=getattr(ctx, "topic_index_manager", None),
+            )
+        except LookupError as exc:
+            return ctx._json_error(str(exc), 404)
+        except ValueError as exc:
+            return ctx._json_error(str(exc), 400)
+        except RuntimeError as exc:
+            status = 503 if "Telegram-Client" in str(exc) else 409
+            return ctx._json_error(str(exc), status)
+        return web.json_response({"status": "ok", "job": job}, status=202)
+
+    async def handle_topic_merge_abort(request):
+        if not ctx.get_authed_session(request):
+            return ctx._json_error("Unauthorized", 401)
+        if getattr(ctx, "STATE_DB", None) is None:
+            return ctx._json_error("SQLite-Backend nicht aktiv.", 400)
+        try:
+            merge_id = int(request.match_info.get("id", "0"))
+        except ValueError:
+            return ctx._json_error("Ungültige Merge-ID.", 400)
+        try:
+            body = await request.json() if getattr(request, "can_read_body", False) else {}
+        except Exception:
+            body = {}
+        delete_target = bool((body or {}).get("delete_target_topic", True))
+        try:
+            coordinator = getattr(ctx, "topic_merge", topic_merge).merge_coordinator
+            res = await coordinator.abort_merge(
+                ctx.STATE_DB,
+                ctx.topic_manager,
+                ctx.state.telegram_client,
+                merge_id,
+                delete_target_topic=delete_target,
+            )
+        except LookupError as exc:
+            return ctx._json_error(str(exc), 404)
+        except ValueError as exc:
+            return ctx._json_error(str(exc), 400)
+        return web.json_response({"status": "ok", **res})
+
+    async def handle_topic_merge_cleanup(request):
+        if not ctx.get_authed_session(request):
+            return ctx._json_error("Unauthorized", 401)
+        if getattr(ctx, "STATE_DB", None) is None:
+            return ctx._json_error("SQLite-Backend nicht aktiv.", 400)
+        try:
+            merge_id = int(request.match_info.get("id", "0"))
+        except ValueError:
+            return ctx._json_error("Ungültige Merge-ID.", 400)
+        try:
+            body = await request.json() if getattr(request, "can_read_body", False) else {}
+        except Exception:
+            body = {}
+        action = str((body or {}).get("action") or "close").strip().lower()
+        try:
+            coordinator = getattr(ctx, "topic_merge", topic_merge).merge_coordinator
+            res = await coordinator.cleanup_source_topics(
+                ctx.STATE_DB,
+                ctx.topic_manager,
+                ctx.state.telegram_client,
+                merge_id,
+                action=action,
+            )
+        except LookupError as exc:
+            return ctx._json_error(str(exc), 404)
+        except ValueError as exc:
+            return ctx._json_error(str(exc), 400)
+        except RuntimeError as exc:
+            return ctx._json_error(str(exc), 503)
+        return web.json_response({"status": "ok", **res})
+
     return {
         "handle_topics_page": handle_topics_page,
         "handle_topics_list": handle_topics_list,
@@ -302,6 +462,12 @@ def make_topic_handlers(ctx) -> dict:
         "handle_topic_delete": handle_topic_delete,
         "handle_topic_alias_create": handle_topic_alias_create,
         "handle_topic_alias_delete": handle_topic_alias_delete,
+        "handle_topic_merge_preview": handle_topic_merge_preview,
+        "handle_topic_merge_start": handle_topic_merge_start,
+        "handle_topic_merge_status": handle_topic_merge_status,
+        "handle_topic_merge_resume": handle_topic_merge_resume,
+        "handle_topic_merge_abort": handle_topic_merge_abort,
+        "handle_topic_merge_cleanup": handle_topic_merge_cleanup,
     }
 
 
@@ -314,3 +480,9 @@ def register_topic_routes(app: web.Application, handlers: dict) -> None:
     app.router.add_delete("/voduploader/api/topics", handlers["handle_topic_delete"])
     app.router.add_post("/voduploader/api/topics/alias", handlers["handle_topic_alias_create"])
     app.router.add_delete("/voduploader/api/topics/alias", handlers["handle_topic_alias_delete"])
+    app.router.add_post("/voduploader/api/topics/merge/preview", handlers["handle_topic_merge_preview"])
+    app.router.add_post("/voduploader/api/topics/merge", handlers["handle_topic_merge_start"])
+    app.router.add_get("/voduploader/api/topics/merge/status", handlers["handle_topic_merge_status"])
+    app.router.add_post("/voduploader/api/topics/merge/{id}/resume", handlers["handle_topic_merge_resume"])
+    app.router.add_post("/voduploader/api/topics/merge/{id}/abort", handlers["handle_topic_merge_abort"])
+    app.router.add_post("/voduploader/api/topics/merge/{id}/cleanup", handlers["handle_topic_merge_cleanup"])

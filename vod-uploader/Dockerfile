@@ -31,7 +31,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
     && rm -rf /wheels
 
-COPY main.py cleanup_mini_parts.py fast_uploader.py topic_manager.py topic_routes.py archive_routes.py template_loader.py rss_archiver.py rss_errors.py notube_downloader.py job_store.py state_db.py settings_store.py cookie_manager.py cross_source_dedup.py archive_maintenance.py auth_utils.py media_utils.py streamrecorder_poller.py telegram_reports.py create_user_session.py ./
+COPY main.py cleanup_mini_parts.py fast_uploader.py topic_manager.py topic_merge.py topic_routes.py archive_routes.py template_loader.py rss_archiver.py rss_errors.py notube_downloader.py job_store.py state_db.py settings_store.py cookie_manager.py cross_source_dedup.py archive_maintenance.py auth_utils.py media_utils.py streamrecorder_poller.py telegram_reports.py create_user_session.py ./
 COPY templates ./templates
 COPY static ./static
 

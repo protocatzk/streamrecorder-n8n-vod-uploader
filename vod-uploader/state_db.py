@@ -168,6 +168,57 @@ class StateDB:
                 PRIMARY KEY (chat_id, topic_id)
             );
 
+            CREATE TABLE IF NOT EXISTS topic_redirects (
+                chat_id TEXT NOT NULL,
+                source_topic_id INTEGER NOT NULL,
+                target_topic_id INTEGER NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'forward_new',
+                merged_at TEXT NOT NULL,
+                PRIMARY KEY (chat_id, source_topic_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_topic_redirects_chat_target
+                ON topic_redirects (chat_id, target_topic_id);
+
+            CREATE TABLE IF NOT EXISTS topic_merge_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT NOT NULL,
+                source_topic_ids_json TEXT NOT NULL,
+                target_topic_id INTEGER NOT NULL DEFAULT 0,
+                target_title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                total_vods INTEGER NOT NULL DEFAULT 0,
+                forwarded_vods INTEGER NOT NULL DEFAULT 0,
+                total_messages INTEGER NOT NULL DEFAULT 0,
+                forwarded_messages INTEGER NOT NULL DEFAULT 0,
+                cleanup_status TEXT NOT NULL DEFAULT 'pending',
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_topic_merge_jobs_chat_status
+                ON topic_merge_jobs (chat_id, status, id DESC);
+
+            CREATE TABLE IF NOT EXISTS topic_merge_items (
+                merge_id INTEGER NOT NULL,
+                vod_id INTEGER NOT NULL,
+                source_topic_id INTEGER NOT NULL,
+                source_message_id INTEGER NOT NULL,
+                source_message_ids_json TEXT NOT NULL DEFAULT '[]',
+                target_message_id INTEGER,
+                target_message_ids_json TEXT,
+                sort_key TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                error TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (merge_id, vod_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_topic_merge_items_status
+                ON topic_merge_items (merge_id, status, sort_key);
+
             CREATE TABLE IF NOT EXISTS archive_duplicate_pairs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 pair_key TEXT NOT NULL UNIQUE,
@@ -258,7 +309,7 @@ class StateDB:
         )
         # Such-Revisionszaehler: nur relevante Tabellen fuer topic-search erhoehen search_rev,
         # damit Sessions/RSS-Polls keine unnoetigen Full-Reloads in topic-search ausloesen.
-        for tbl in ("vod_index", "topics", "topic_meta", "jobs"):
+        for tbl in ("vod_index", "topics", "topic_meta", "topic_redirects", "jobs"):
             for op in ("INSERT", "UPDATE", "DELETE"):
                 self._conn.execute(
                     f"""
@@ -786,6 +837,88 @@ class StateDB:
             )
             self._conn.commit()
             return cur.rowcount > 0
+
+    # ------------------------------------------------------- Topic redirects
+
+    def load_topic_redirects(self, chat_id: Optional[str] = None) -> Dict[str, Dict[int, int]]:
+        result: Dict[str, Dict[int, int]] = {}
+        with self._lock:
+            if chat_id:
+                rows = self._conn.execute(
+                    "SELECT chat_id, source_topic_id, target_topic_id FROM topic_redirects WHERE chat_id = ?",
+                    (str(chat_id),),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT chat_id, source_topic_id, target_topic_id FROM topic_redirects"
+                ).fetchall()
+            for row in rows:
+                src = int(row["source_topic_id"])
+                dst = int(row["target_topic_id"])
+                if src > 0 and dst > 0 and src != dst:
+                    result.setdefault(str(row["chat_id"]), {})[src] = dst
+        return result
+
+    def resolve_topic_redirect(self, chat_id: str, topic_id: int) -> int:
+        tid = int(topic_id)
+        if tid <= 0:
+            return tid
+        mapping = self.load_topic_redirects(str(chat_id)).get(str(chat_id), {})
+        seen: set[int] = set()
+        while tid in mapping and tid not in seen:
+            seen.add(tid)
+            tid = mapping[tid]
+        return tid
+
+    def record_topic_redirects(
+        self,
+        chat_id: str,
+        source_topic_ids: List[int],
+        target_topic_id: int,
+        mode: str = "forward_new",
+    ) -> int:
+        """Speichert Redirects source -> target inkl. Pfadkompression fuer Ketten."""
+        cid = str(chat_id)
+        dst = int(target_topic_id)
+        sources = sorted({int(s) for s in source_topic_ids if int(s) > 0 and int(s) != dst})
+        if not cid or dst <= 0 or not sources:
+            return 0
+        now = _utcnow()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                placeholders = ",".join("?" for _ in sources)
+                # Bestehende Ketten A -> source direkt auf A -> dst komprimieren
+                self._conn.execute(
+                    f"""
+                    UPDATE topic_redirects
+                    SET target_topic_id = ?, merged_at = ?
+                    WHERE chat_id = ? AND target_topic_id IN ({placeholders})
+                    """,
+                    [dst, now, cid, *sources],
+                )
+                # Falls dst selbst ein Redirect war, entfernen (keine Selbstschleife)
+                self._conn.execute(
+                    "DELETE FROM topic_redirects WHERE chat_id = ? AND source_topic_id = ?",
+                    (cid, dst),
+                )
+                for src in sources:
+                    self._conn.execute(
+                        """
+                        INSERT INTO topic_redirects (chat_id, source_topic_id, target_topic_id, mode, merged_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(chat_id, source_topic_id) DO UPDATE SET
+                            target_topic_id = excluded.target_topic_id,
+                            mode = excluded.mode,
+                            merged_at = excluded.merged_at
+                        """,
+                        (cid, src, dst, str(mode or "forward_new"), now),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return len(sources)
 
     # ------------------------------------------------------- Topic index pins
 

@@ -43,6 +43,7 @@ from cross_source_dedup import (
     read_recent_vod_index_jsonl,
 )
 import archive_maintenance as archive_maint
+import topic_merge
 from archive_routes import make_archive_handlers, register_archive_routes
 from topic_routes import (
     build_topics_payload as _build_topics_payload,
@@ -3362,6 +3363,8 @@ async def on_startup(app):
                         )
                     mid = int(getattr(msg, "id", 0) or 0)
                     if mid <= 0:
+                        return
+                    if topic_merge.merge_coordinator.is_active_merge_target(STATE_DB, str(event.chat_id), topic_id):
                         return
                     if await asyncio.to_thread(archive_maint.has_vod_index_entry, STATE_DB, topic_id, mid):
                         return
