@@ -357,6 +357,48 @@ class TopicMergeTests(unittest.TestCase):
         self.assertEqual(decode(res_del)["job"]["cleanup_status"], "deleted")
         self.assertEqual(tm.deleted_topics, [10, 20])
 
+    def test_forward_messages_deduplicates_update_message_id_and_new_channel_message(self) -> None:
+        from unittest import mock
+        import topic_manager as tm_mod
+
+        class _FakeClient:
+            def __init__(self) -> None:
+                self.next_id = 40937
+
+            async def get_input_entity(self, ref):
+                return ref
+
+            async def __call__(self, req):
+                # Simuliert echte Telethon-Antwort: pro weitergeleiteter Nachricht
+                # sowohl UpdateMessageID(id, random_id) als auch UpdateNewChannelMessage(message=Message(id))
+                updates = []
+                assigned = []
+                for rid in req.random_id:
+                    mid = self.next_id
+                    self.next_id += 1
+                    assigned.append((rid, mid))
+                    updates.append(SimpleNamespace(id=mid, random_id=rid))
+                for _, mid in assigned:
+                    updates.append(SimpleNamespace(message=SimpleNamespace(id=mid)))
+                return SimpleNamespace(updates=updates)
+
+        class _FakeForwardReq:
+            def __init__(self, **kw):
+                self.random_id = kw["random_id"]
+
+        rng = iter([111111, 222222, 333333])
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = TopicManager(cache_file=str(Path(tmp) / "topics.json"))
+            client = _FakeClient()
+            with (
+                mock.patch.object(tm_mod, "ForwardMessagesRequest", _FakeForwardReq),
+                mock.patch.object(tm_mod.helpers, "generate_random_long", side_effect=lambda: next(rng)),
+            ):
+                one = asyncio.run(mgr.forward_messages_to_topic(client, "-10099", "-10099", [307], 40936))
+                self.assertEqual(one, [40937])
+                two = asyncio.run(mgr.forward_messages_to_topic(client, "-10099", "-10099", [308, 309], 40936))
+                self.assertEqual(two, [40938, 40939])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -392,7 +392,7 @@ class TopicManager:
         message_ids: list[int],
         topic_id: int,
         drop_author: bool = True,
-        max_flood_retries: int = 3,
+        max_flood_retries: int = 5,
     ) -> list[int]:
         """
         Leitet Nachrichten serverseitig in ein spezifisches Topic weiter.
@@ -411,6 +411,7 @@ class TopicManager:
         to_peer = await client.get_input_entity(_coerce_chat_reference(to_forum_chat))
 
         result = None
+        random_ids: list[int] = []
         for attempt in range(max(1, int(max_flood_retries))):
             random_ids = [helpers.generate_random_long() for _ in message_ids]
             try:
@@ -436,14 +437,32 @@ class TopicManager:
                 )
                 await asyncio.sleep(wait_sec)
 
-        forwarded_ids = []
+        # Telegram liefert pro weitergeleiteter Nachricht meist sowohl UpdateMessageID
+        # (mit random_id + id) als auch UpdateNewChannelMessage (mit message.id).
+        # Ueber random_id bleiben Reihenfolge und 1:1-Zuordnung eindeutig und duplikatfrei.
+        by_random: dict[int, int] = {}
+        msg_ids_from_updates: list[int] = []
+        fallback_ids: list[int] = []
         for u in getattr(result, "updates", []):
+            rid = getattr(u, "random_id", None)
+            uid = getattr(u, "id", None)
+            if isinstance(rid, int) and isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
+                by_random[rid] = int(uid)
             msg = getattr(u, "message", None)
-            if msg and hasattr(msg, "id"):
-                forwarded_ids.append(int(msg.id))
-            elif hasattr(u, "id") and isinstance(getattr(u, "id", None), int):
-                if int(u.id) not in forwarded_ids:
-                    forwarded_ids.append(int(u.id))
+            if msg is not None and hasattr(msg, "id"):
+                mid = int(msg.id)
+                if mid > 0 and mid not in msg_ids_from_updates:
+                    msg_ids_from_updates.append(mid)
+            elif isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
+                if int(uid) not in fallback_ids:
+                    fallback_ids.append(int(uid))
+
+        if by_random and random_ids and all(r in by_random for r in random_ids):
+            forwarded_ids = [by_random[r] for r in random_ids]
+        elif msg_ids_from_updates:
+            forwarded_ids = msg_ids_from_updates
+        else:
+            forwarded_ids = fallback_ids
 
         logger.info(f"Nachrichten erfolgreich in Topic {topic_id} weitergeleitet. Neue IDs: {forwarded_ids or 'OK'}")
         return forwarded_ids
@@ -481,7 +500,13 @@ class TopicManager:
                 req = DeleteTopicHistoryRequest(channel=peer, top_msg_id=int(topic_id))
             except TypeError:
                 req = DeleteTopicHistoryRequest(peer=peer, top_msg_id=int(topic_id))
-            res = await client(req)
+            try:
+                res = await client(req)
+            except FloodWaitError as exc:
+                wait_sec = max(1, int(getattr(exc, "seconds", 5) or 5)) + 1
+                logger.warning("FloodWait beim Löschen von Topic %d: warte %ds.", topic_id, wait_sec)
+                await asyncio.sleep(wait_sec)
+                continue
             total_deleted += int(getattr(res, "pts_count", 0) or 0)
             offset = int(getattr(res, "offset", 0) or 0)
             if offset <= 0:
