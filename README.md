@@ -202,12 +202,16 @@ einen aktiven Kalendertag filtert nach Aufnahmedatum. Derselbe Klick hebt den
 Tagesfilter wieder auf. **Profil-RSS** enthält das ganze Profil, **RSS** in der
 Ergebnisleiste berücksichtigt zusätzlich die aktuellen Filter.
 
-- `?profile=topic:123` öffnet das Profil des Telegram-Topics 123.
+- `?profile=topic:123` öffnet das Profil des Telegram-Topics 123 (inkl. Merken,
+  Link kopieren und klickbarem Plattform-Filter).
 - `?streamer=topic:123,topic:456,user:alice` kombiniert zwei Topics und den
   Streamer mit dem Schlüssel `alice` ohne Topic. Ältere Namensfilter bleiben gültig.
-- Ansicht, Seitengröße und Sortierung speichert die Seite im Browser. Das Uhrsymbol
-  öffnet die letzten zehn Suchbegriffe. Dort lassen sich einzelne Einträge oder
-  der gesamte Verlauf löschen. Abschalten löscht auch bestehende Einträge.
+- `?exclude_platform=tiktok` oder `-platform:tiktok` schließt einzelne Plattformen aus.
+- Ansicht, Seitengröße, Sortierung, eingeklappte Filtergruppen und der Gesehen-Status
+  werden lokal im Browser gespeichert. Über **Merkliste → Backup ↓ / Import ↑** lassen
+  sich Favoriten, Verlauf und Einstellungen als JSON sichern und übertragen.
+- Das Uhrsymbol öffnet die letzten zehn Suchbegriffe. Dort lassen sich einzelne
+  Einträge oder der gesamte Verlauf löschen. Abschalten löscht auch bestehende Einträge.
 
 Die Interaktionstests laufen mit Node.js 22 und jsdom im Projektverzeichnis.
 Die Testabhängigkeiten bleiben außerhalb des Projekts.

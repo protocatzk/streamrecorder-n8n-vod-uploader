@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterable
 from datetime import date, datetime, timezone
 from email.utils import format_datetime
@@ -130,12 +130,13 @@ _SOURCE_ALIASES = {
 
 
 def _parse_search_query(raw_query: str) -> dict[str, Any]:
-    """Parst erweiterte Suchoperatoren: \"Phrase\", -Ausschluss, streamer:, platform:, source:, parts>N."""
+    """Parst erweiterte Suchoperatoren: \"Phrase\", -Ausschluss, streamer:, platform:, -platform:, source:, parts>N."""
     fts_terms: list[str] = []
     phrases: list[str] = []
     excludes: list[str] = []
     streamer = ""
     platforms: set[str] = set()
+    excluded_platforms: set[str] = set()
     source = ""
     min_parts = 0
     max_parts: int | None = None
@@ -164,6 +165,16 @@ def _parse_search_query(raw_query: str) -> dict[str, Any]:
                 upper = count - 1 if op == "<" else count
                 max_parts = upper if max_parts is None else min(max_parts, upper)
             continue
+        if ":" in tok and tok.startswith("-"):
+            key, val = tok[1:].split(":", 1)
+            k = key.lower()
+            v = val.strip().strip('"').strip()
+            if k in ("platform", "plat") and v:
+                for p in v.split(","):
+                    pc = p.strip().lower()
+                    if pc:
+                        excluded_platforms.add(pc)
+                continue
         if ":" in tok and not tok.startswith("-"):
             key, val = tok.split(":", 1)
             k = key.lower()
@@ -194,6 +205,7 @@ def _parse_search_query(raw_query: str) -> dict[str, Any]:
         "excludes": excludes,
         "streamer": streamer,
         "platforms": platforms,
+        "excluded_platforms": excluded_platforms,
         "source": source,
         "min_parts": min_parts,
         "max_parts": max_parts,
@@ -434,8 +446,13 @@ def build_rss_xml(
 
 
 class SearchIndex:
+    _VOD_CACHE_MAX = 128
+
     def __init__(self) -> None:
         self._directories: dict[str, dict[str, dict[str, Any]]] = {}
+        self._stats_cache: dict[str, dict[str, Any]] = {}
+        self._unmapped_cache: dict[int, dict[str, Any]] = {}
+        self._vod_query_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
         self._topics_mtime: float | None = None
         self._index_mtime: float | None = None
         self._jobs_mtime: float | None = None
@@ -451,6 +468,17 @@ class SearchIndex:
         self._fts_available: bool = False
         self._total_indexed_vods: int = 0
         self._source: str = "files"
+
+    def _clear_snapshot_caches(self) -> None:
+        self._directories.clear()
+        self._stats_cache.clear()
+        self._unmapped_cache.clear()
+        self._vod_query_cache.clear()
+
+    def revision_token(self) -> str:
+        rev = self._db_search_rev or self._db_sig or (self._topics_mtime, self._index_mtime, self._jobs_mtime)
+        raw = f"{self._source}:{rev}:{self._total_indexed_vods}:{len(self._topics)}"
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     def _file_mtime(self, path: str) -> float | None:
         try:
@@ -708,7 +736,7 @@ class SearchIndex:
             )
 
             # Atomarer Swap der fertigen Snapshots im Speicher.
-            self._directories.clear()
+            self._clear_snapshot_caches()
             self._topics = topics
             self._vods_by_topic = sorted_by_topic
             self._all_vods = all_vods
@@ -756,7 +784,7 @@ class SearchIndex:
         logger.info("Topic-Index aktualisiert: %d Topics geladen.", len(self._topics))
 
     def _load_vods(self) -> None:
-        self._directories.clear()
+        self._clear_snapshot_caches()
         by_topic: dict[int, dict[int, dict[str, Any]]] = {}
 
         def add_entry(topic_id: int, message_id: int, item: dict[str, Any]) -> None:
@@ -977,7 +1005,7 @@ class SearchIndex:
 
     def _filter_vods(
         self, pool: list[dict[str, Any]], *, parsed: dict[str, Any], profile: str,
-        platforms: set[str], source: str, streamers: set[str], topic: str, date_mode: str,
+        platforms: set[str], excluded_platforms: set[str], source: str, streamers: set[str], topic: str, date_mode: str,
         month: str, date_from: str, date_to: str, today: str, dur: str, size: str,
         parts: str, mapping: str, min_minutes: int, max_minutes: int,
     ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
@@ -1005,6 +1033,8 @@ class SearchIndex:
                 continue
             if parsed["platforms"] and v["platform"] not in parsed["platforms"]:
                 continue
+            if parsed["excluded_platforms"] and v["platform"] in parsed["excluded_platforms"]:
+                continue
             if parsed["source"] not in ("", "all", v["source"]):
                 continue
             if parsed["streamer"] and not _matches_streamer(v, parsed["streamer"]):
@@ -1025,6 +1055,8 @@ class SearchIndex:
             failed = []
             if platforms and v["platform"] not in platforms:
                 failed.append("platform")
+            if excluded_platforms and v["platform"] in excluded_platforms:
+                failed.append("exclude_platform")
             if streamers and sid not in streamers:
                 if not legacy_names or not any(_matches_streamer(v, s) for s in legacy_names):
                     failed.append("streamer")
@@ -1056,6 +1088,11 @@ class SearchIndex:
                         totals[key] += 1
                         if value:
                             counts[key][value] += 1
+            # Platform facets also ignore exclude_platform so excluded platforms still show their count.
+            if failed and all(key in ("platform", "exclude_platform") for key in failed) and failed != ["platform"]:
+                totals["platform"] += 1
+                if values["platform"]:
+                    counts["platform"][values["platform"]] += 1
             # Quick ranges replace both date inputs and the selected month.
             if not failed or all(key in ("range", "month") for key in failed):
                 totals["range"] += 1
@@ -1146,6 +1183,7 @@ class SearchIndex:
         *,
         mode: str = "all",
         platform: str = "",
+        exclude_platform: str = "",
         source: str = "",
         streamer: str = "",
         topic_id: str = "",
@@ -1173,23 +1211,43 @@ class SearchIndex:
         parsed_q = _parse_search_query(q)
         mode_clean = (mode or "all").strip().lower()
         plat_set = {p.strip().lower() for p in (platform or "").split(",") if p.strip()}
+        excl_plat_set = {p.strip().lower() for p in (exclude_platform or "").split(",") if p.strip()}
         # Values in one platform list are alternatives. The sidebar and query
         # are independent constraints, including an empty intersection.
         query_platforms = parsed_q["platforms"]
         platforms = plat_set or query_platforms or None
         if plat_set and query_platforms:
             platforms = plat_set & query_platforms
+        all_excluded_platforms = excl_plat_set | parsed_q["excluded_platforms"]
+        if platforms is not None and all_excluded_platforms:
+            platforms = platforms - all_excluded_platforms
         src_clean = (source or "").strip().lower()
         streamers = {name.strip() for name in streamer.split(",") if name.strip()}
         dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
         month_clean = (month or "").strip()[:7]
         d_from = _iso_to_date_str(date_from)
         d_to = _iso_to_date_str(date_to)
+        effective_today = _iso_to_date_str(today) or date.today().isoformat()
         dur_clean = (dur or "").strip().lower()
         size_clean = (size or "").strip().lower()
         sort_clean = (sort or ("relevance" if parsed_q["fts_terms"] else "newest")).strip().lower()
         off = max(0, int(offset))
         lim = max(1, min(50000, int(limit)))
+        topic_filter = str(topic_id or "").strip()
+        profile_clean = str(profile or "").strip()
+        parts_clean = parts_filter if parts_filter in ("multi", "single") else ""
+        mapping_clean = mapping if mapping in ("mapped", "unmapped") else ""
+
+        cache_key = (
+            self._fts_available, q, mode_clean, tuple(sorted(plat_set)), tuple(sorted(excl_plat_set)),
+            src_clean, tuple(sorted(streamers)), topic_filter, profile_clean, effective_today,
+            dm_clean, month_clean, d_from, d_to, dur_clean, size_clean, bool(multi_only),
+            parts_clean, mapping_clean, int(min_minutes), int(max_minutes), sort_clean, off, lim,
+        )
+        cached = self._vod_query_cache.get(cache_key)
+        if cached is not None:
+            self._vod_query_cache.move_to_end(cache_key)
+            return cached
 
         engine = "memory"
         pool: list[dict[str, Any]] | None = None
@@ -1233,12 +1291,11 @@ class SearchIndex:
 
         directory = self._directory(dm_clean)
         similar = []
-        if not pool and has_text_terms and not profile:
+        if not pool and has_text_terms and not profile_clean:
             similar = _similar_streamers(q, (s for s in directory.values() if s["count"]))
             if similar:
                 ids = {s["id"] for s in similar}
                 pool = [v for v in self._all_vods if v["streamer_id"] in ids]
-        topic_filter = str(topic_id or "").strip()
 
         # Exakte Phrasen & Ausschluesse (-term) nachpruefen
         if parsed_q["phrases"] or parsed_q["excludes"]:
@@ -1254,22 +1311,25 @@ class SearchIndex:
                 )
             ]
 
+        eff_parts = parts_clean
+        eff_mapping = mapping_clean
         if mode_clean == "multi" or multi_only:
-            if parts_filter == "single":
+            if eff_parts == "single":
                 pool = []
-            parts_filter = "multi"
+            eff_parts = "multi"
         if mode_clean == "unmapped":
-            if mapping == "mapped":
+            if eff_mapping == "mapped":
                 pool = []
-            mapping = "unmapped"
+            eff_mapping = "unmapped"
         matched, facets, alternatives = self._filter_vods(
-            pool, parsed=parsed_q, profile=profile, platforms=plat_set, streamers=streamers,
+            pool, parsed=parsed_q, profile=profile_clean, platforms=plat_set,
+            excluded_platforms=excl_plat_set, streamers=streamers,
             topic=topic_filter, source="" if src_clean == "all" else src_clean,
-            date_mode=dm_clean, month=month_clean, date_from=d_from, date_to=d_to, today=today,
+            date_mode=dm_clean, month=month_clean, date_from=d_from, date_to=d_to, today=effective_today,
             dur=dur_clean if dur_clean in ("short", "med", "long") else "",
             size=size_clean if size_clean in ("sm", "md", "lg") else "",
-            parts=parts_filter if parts_filter in ("multi", "single") else "",
-            mapping=mapping if mapping in ("mapped", "unmapped") else "",
+            parts=eff_parts,
+            mapping=eff_mapping,
             min_minutes=min_minutes, max_minutes=max_minutes,
         )
 
@@ -1303,14 +1363,15 @@ class SearchIndex:
         total = len(matched)
         page = matched[off: off + lim]
         spotlight = None
-        if not profile and len(streamers) <= 1:
+        if not profile_clean and len(streamers) <= 1:
             selected = next(iter(streamers), parsed_q["streamer"])
             spotlight = directory.get(selected) or self._find_spotlight(
                 " ".join(parsed_q["fts_terms"]), selected, list(directory.values()),
             )
 
-        return {
-            "profile": self.get_profile(profile) if profile else None,
+        result = {
+            "rev": self.revision_token(),
+            "profile": self.get_profile(profile_clean) if profile_clean else None,
             "similar": [s["name"] for s in similar],
             "alternatives": alternatives,
             "schema_version": SCHEMA_VERSION,
@@ -1322,6 +1383,7 @@ class SearchIndex:
             "mode": mode_clean,
             "date_mode": dm_clean,
             "platform": ",".join(sorted(platforms or ())),
+            "exclude_platform": ",".join(sorted(all_excluded_platforms)),
             "date_from": d_from,
             "date_to": d_to,
             "month": month_clean,
@@ -1340,6 +1402,10 @@ class SearchIndex:
             "count": len(page),
             "results": page,
         }
+        self._vod_query_cache[cache_key] = result
+        if len(self._vod_query_cache) > self._VOD_CACHE_MAX:
+            self._vod_query_cache.popitem(last=False)
+        return result
 
     def _suggest_topic_for_name(self, name: str) -> dict[str, Any] | None:
         norm = normalize_key(name)
@@ -1370,6 +1436,9 @@ class SearchIndex:
         return best[1] if best else None
 
     def get_unmapped_report(self, limit: int = 100) -> dict[str, Any]:
+        lim = max(1, min(500, int(limit)))
+        if lim in self._unmapped_cache:
+            return self._unmapped_cache[lim]
         buckets: dict[str, dict[str, Any]] = {}
         total_unmapped = 0
         for v in self._all_vods:
@@ -1402,7 +1471,7 @@ class SearchIndex:
             if v.get("source"):
                 b["sources"].add(v["source"])
 
-        items = sorted(buckets.values(), key=lambda x: (-x["count"], x["name"].lower()))[:max(1, min(500, limit))]
+        items = sorted(buckets.values(), key=lambda x: (-x["count"], x["name"].lower()))[:lim]
         out = []
         for b in items:
             out.append({
@@ -1416,11 +1485,14 @@ class SearchIndex:
                 "sample_url": b["sample_url"],
                 "suggested_topic": self._suggest_topic_for_name(b["name"]) if b["key"] != "(unbekannt)" else None,
             })
-        return {
+        result = {
+            "rev": self.revision_token(),
             "total_unmapped_vods": total_unmapped,
             "unique_streamers": len(buckets),
             "results": out,
         }
+        self._unmapped_cache[lim] = result
+        return result
 
     def get_streamers(
         self,
@@ -1464,6 +1536,7 @@ class SearchIndex:
             items.sort(key=lambda x: (-x["count"], -(1 if x["topic_id"] > 0 else 0), x["name"].lower()))
 
         return {
+            "rev": self.revision_token(),
             "schema_version": SCHEMA_VERSION,
             "source": self._source,
             "query": (query or "").strip(),
@@ -1479,6 +1552,8 @@ class SearchIndex:
 
     def get_stats(self, date_mode: str = "recorded") -> dict[str, Any]:
         dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
+        if dm_clean in self._stats_cache:
+            return self._stats_cache[dm_clean]
         plat_stats: dict[str, dict[str, Any]] = {}
         src_stats: dict[str, dict[str, Any]] = {
             "streamrecorder": {"id": "streamrecorder", "count": 0, "size_mb": 0.0},
@@ -1488,7 +1563,6 @@ class SearchIndex:
             "other": {"id": "other", "count": 0, "size_mb": 0.0},
         }
         month_stats: dict[str, dict[str, Any]] = {}
-        streamer_stats: dict[str, dict[str, Any]] = {}
 
         for v in self._all_vods:
             sz = float(v.get("size_mb_num") or 0.0)
@@ -1509,30 +1583,6 @@ class SearchIndex:
                 mb["count"] += 1
                 mb["size_mb"] += sz
 
-            s_key = v.get("streamer_key") or normalize_key(v.get("streamer") or "") or "(unbekannt)"
-            sb = streamer_stats.setdefault(s_key, {
-                "key": s_key,
-                "name": v.get("topic_display_name") or v.get("topic_name") or v.get("streamer") or s_key,
-                "topic_id": int(v.get("topic_id") or 0),
-                "topic_url": v.get("topic_url") or "",
-                "count": 0,
-                "size_mb": 0.0,
-                "duration_sec": 0.0,
-                "multi_count": 0,
-                "last_date": "",
-            })
-            sb["count"] += 1
-            sb["size_mb"] += sz
-            sb["duration_sec"] += float(v.get("duration_sec") or 0.0)
-            if int(v.get("parts") or 1) > 1:
-                sb["multi_count"] += 1
-            d = _effective_date(v, dm_clean)
-            if d > sb["last_date"]:
-                sb["last_date"] = d
-            if not sb["topic_id"] and int(v.get("topic_id") or 0) > 0:
-                sb["topic_id"] = int(v["topic_id"])
-                sb["topic_url"] = v.get("topic_url") or ""
-
         platforms_out = sorted(
             ({**p, "size_gb": round(p["size_mb"] / 1024.0, 1), "size_mb": round(p["size_mb"], 1)} for p in plat_stats.values()),
             key=lambda x: (-x["count"], x["id"]),
@@ -1547,10 +1597,15 @@ class SearchIndex:
             for _, m in sorted(month_stats.items())
         ][-24:]
         top_streamers = sorted(
-            ({**s, "size_gb": round(s["size_mb"] / 1024.0, 1), "size_mb": round(s["size_mb"], 1)} for s in streamer_stats.values()),
-            key=lambda x: (-x["count"], -x["size_mb"]),
+            (
+                {**s, "size_gb": round(s["size_mb"] / 1024.0, 1)}
+                for s in self._directory(dm_clean).values()
+                if s["count"] > 0
+            ),
+            key=lambda x: (-x["count"], -x["size_mb"], x["name"].lower()),
         )[:30]
-        return {
+        result = {
+            "rev": self.revision_token(),
             "schema_version": SCHEMA_VERSION,
             "date_mode": dm_clean,
             "archive": self._archive_summary,
@@ -1559,6 +1614,8 @@ class SearchIndex:
             "months": months_out,
             "top_streamers": top_streamers,
         }
+        self._stats_cache[dm_clean] = result
+        return result
 
     def topic_feed(self, topic_id: int, limit: int = 30) -> str | None:
         topic = self._topics.get(int(topic_id))
@@ -1664,13 +1721,16 @@ async def _refresh_loop(app: web.Application) -> None:
         pass
 
 
+_REFRESH_TASK_KEY: Any = web.AppKey("refresh_task", asyncio.Task) if hasattr(web, "AppKey") else "refresh_task"
+
+
 async def _on_startup(app: web.Application) -> None:
     await asyncio.to_thread(INDEX.refresh_if_needed)
-    app["refresh_task"] = asyncio.create_task(_refresh_loop(app))
+    app[_REFRESH_TASK_KEY] = asyncio.create_task(_refresh_loop(app))
 
 
 async def _on_cleanup(app: web.Application) -> None:
-    task = app.get("refresh_task")
+    task = app.get(_REFRESH_TASK_KEY)
     if task is not None and not task.done():
         task.cancel()
         try:
@@ -1807,9 +1867,9 @@ def _render_index_html(base_prefix: str = "", request: web.Request | None = None
 
 
 def _compute_api_etag(request: web.Request) -> str:
-    rev = INDEX._db_search_rev or INDEX._db_sig or (INDEX._topics_mtime, INDEX._index_mtime, INDEX._jobs_mtime)
+    rev = INDEX.revision_token()
     path_qs = str(getattr(request, "path_qs", "") or getattr(request, "path", ""))
-    digest = hashlib.sha1(f"{rev}:{INDEX._total_indexed_vods}:{path_qs}".encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha1(f"{rev}:{path_qs}".encode("utf-8")).hexdigest()[:16]
     return f'W/"{digest}"'
 
 
@@ -1919,6 +1979,7 @@ def _extract_vod_filter_kwargs(request: web.Request, *, default_limit: int = 30,
         "query": request.query.get("q", ""),
         "mode": request.query.get("mode", "all"),
         "platform": request.query.get("platform", ""),
+        "exclude_platform": request.query.get("exclude_platform", ""),
         "source": request.query.get("source", ""),
         "streamer": request.query.get("streamer", ""),
         "profile": request.query.get("profile", ""),
@@ -1946,6 +2007,13 @@ async def handle_vod_search(request: web.Request) -> web.Response:
 async def handle_export(request: web.Request) -> web.Response:
     now = time.time()
     client_ip = _client_ip(request)
+    if len(_EXPORT_RATE_LIMIT) > 256:
+        stale_ips = [
+            ip for ip, timestamps in _EXPORT_RATE_LIMIT.items()
+            if not any(now - ts < EXPORT_RATE_LIMIT_WINDOW_SECONDS for ts in timestamps)
+        ]
+        for ip in stale_ips:
+            _EXPORT_RATE_LIMIT.pop(ip, None)
     recent = [
         ts for ts in _EXPORT_RATE_LIMIT.get(client_ip, [])
         if now - ts < EXPORT_RATE_LIMIT_WINDOW_SECONDS
@@ -2010,7 +2078,8 @@ async def handle_filter_feed(request: web.Request) -> web.Response:
     data = INDEX.search_vods(**kw)
     directory = INDEX._directory("recorded")
     names = [directory.get(key, {}).get("name", key) for key in kw["streamer"].split(",")]
-    label_parts = [p for p in ((data["profile"] or {}).get("name"), data["query"], ", ".join(names), kw["platform"], kw["source"]) if p and p != "all"]
+    excl_label = f"ohne {kw['exclude_platform']}" if kw.get("exclude_platform") else ""
+    label_parts = [p for p in ((data["profile"] or {}).get("name"), data["query"], ", ".join(names), kw["platform"], excl_label, kw["source"]) if p and p != "all"]
     title = "RippersArchiv · " + (" / ".join(label_parts) if label_parts else "Filter")
     ch_url = f"https://t.me/{CHANNEL_USERNAME}" if CHANNEL_USERNAME else build_topic_url(1)
     xml_body = build_rss_xml(
@@ -2075,6 +2144,7 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "status": "ok",
+            "rev": INDEX.revision_token(),
             "schema_version": SCHEMA_VERSION,
             "source": INDEX._source,
             "fts_available": INDEX._fts_available,
@@ -2116,6 +2186,7 @@ def create_app() -> web.Application:
     app.router.add_get("/feed/{topic_id}.xml", handle_topic_feed)
     app.router.add_get("/search/feed/{topic_id}.xml", handle_topic_feed)
     app.router.add_get("/health", handle_health)
+    app.router.add_get("/search/health", handle_health)
     app.on_startup.append(_on_startup)
     app.on_cleanup.append(_on_cleanup)
     return app

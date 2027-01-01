@@ -818,6 +818,90 @@ class TopicSearchTests(unittest.TestCase):
             er_blocked = asyncio.run(mod.handle_export(exp_req))
             self.assertEqual(er_blocked.status, 429)
 
+    def test_platform_exclusion_stats_identity_and_snapshot_caches(self) -> None:
+        mod = self._profile_archive()
+        search = mod.INDEX.search_vods
+
+        # Query operator -platform: and sidebar exclude_platform=
+        self.assertEqual(search("-platform:twitch")["total"], 2)
+        self.assertEqual(search("-plat:twitch,youtube")["total"], 0)
+        excl = search(exclude_platform="twitch", today="2026-03-03")
+        self.assertEqual(excl["total"], 2)
+        self.assertEqual(excl["exclude_platform"], "twitch")
+        # Excluded platform still keeps its dynamic facet count
+        self.assertEqual({p["id"]: p["count"] for p in excl["facets"]["platforms"]}, {"twitch": 2, "youtube": 2})
+
+        # Zero-result alternative suggests removing exclude_platform
+        conflict = search(platform="twitch", exclude_platform="twitch", today="2026-03-03")
+        self.assertEqual(conflict["total"], 0)
+        self.assertEqual({tuple(a["remove"]): a["count"] for a in conflict["alternatives"]},
+                         {("exclude_platform",): 2, ("platform",): 2})
+
+        # Export & RSS respect exclude_platform
+        req = SimpleNamespace(query={"exclude_platform": "twitch", "format": "json"}, headers={}, remote="127.0.0.1")
+        export = asyncio.run(mod.handle_export(req))
+        self.assertEqual(json.loads(export.text)["exported"], 2)
+        feed = asyncio.run(mod.handle_filter_feed(req))
+        self.assertEqual(feed.text.count("<item>"), 2)
+        self.assertIn("ohne twitch", feed.text)
+
+        # Stats top_streamers preserves distinct streamer_id for same-name topics
+        stats = mod.INDEX.get_stats()
+        top_ids = {s["id"]: s["count"] for s in stats["top_streamers"]}
+        self.assertEqual(top_ids, {"topic:10": 2, "topic:20": 1, "user:alice": 1})
+        self.assertTrue(stats["rev"])
+
+        # Snapshot caches return cached objects and clear on reload
+        self.assertIs(mod.INDEX.get_stats(), stats)
+        unmapped = mod.INDEX.get_unmapped_report()
+        self.assertIs(mod.INDEX.get_unmapped_report(), unmapped)
+        first = search(exclude_platform="twitch", today="2026-03-03")
+        self.assertIs(first, excl)
+        self.assertTrue(first["rev"])
+
+        mod.INDEX._clear_snapshot_caches()
+        self.assertIsNot(mod.INDEX.get_stats(), stats)
+
+    def test_http_routes_with_aiohttp_client(self) -> None:
+        try:
+            from aiohttp.test_utils import TestClient, TestServer
+        except Exception:
+            self.skipTest("aiohttp.test_utils not installed")
+        import xml.etree.ElementTree as ET
+
+        mod = self._profile_archive()
+
+        async def _check() -> None:
+            async with TestClient(TestServer(mod.create_app())) as client:
+                for prefix in ("", "/search"):
+                    h = await client.get(prefix + "/health")
+                    self.assertEqual(h.status, 200)
+                    h_doc = await h.json()
+                    self.assertEqual(h_doc["status"], "ok")
+                    self.assertTrue(h_doc["rev"])
+
+                    r_idx = await client.get(prefix + "/?profile=topic:10")
+                    self.assertEqual(r_idx.status, 200)
+                    self.assertIn("RippersArchiv · Alice", await r_idx.text())
+
+                    r_vods = await client.get(prefix + "/api/vods?exclude_platform=twitch")
+                    self.assertEqual(r_vods.status, 200)
+                    v_doc = await r_vods.json()
+                    self.assertEqual(v_doc["total"], 2)
+                    self.assertEqual(v_doc["rev"], h_doc["rev"])
+
+                    r_stats = await client.get(prefix + "/api/stats")
+                    self.assertEqual(r_stats.status, 200)
+                    s_doc = await r_stats.json()
+                    self.assertEqual(len(s_doc["top_streamers"]), 3)
+
+                    r_feed = await client.get(prefix + "/feed/filter.xml?exclude_platform=youtube")
+                    self.assertEqual(r_feed.status, 200)
+                    xml_root = ET.fromstring(await r_feed.text())
+                    self.assertEqual(len(xml_root.findall("./channel/item")), 2)
+
+        asyncio.run(_check())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,17 +2,31 @@
 
 Alle wesentlichen Änderungen an der öffentlichen VOD-Suchseite.
 
-## [2027-01-01] – Suche und Filter
+## [2027-01-01] – Suche, Personalisierung, Ansichten & Performance
 
 ### Neu
+- **Plattform-Ausschluss.** Über `-platform:tiktok` in der Suche oder das `−`-Symbol neben einer Plattform in der Sidebar lassen sich Plattformen gezielt ausschließen (inkl. RSS, Export und Null-Treffer-Vorschlägen).
+- **Gesehen-Status & Wiedergabeverlauf.** Geöffnete VODs werden lokal als gesehen markiert und lassen sich per `✓` umschalten. Der Filter **Nur ungesehene** blendet gesehene Treffer aus; in der **Merkliste** zeigt der Untertab **Zuletzt angesehen** den Verlauf.
+- **„Neu“-Hinweis für gemerkte Streamer.** Favorisierte Streamer erhalten ein `Neu`-Badge, sobald neue VODs hinzugekommen sind.
+- **Merkliste sichern & wiederherstellen.** Gemerkte VODs, Streamer, Filter, Wiedergabeverlauf und Einstellungen lassen sich als JSON-Backup exportieren und auf einem anderen Gerät wieder importieren.
+- **Live-Aktualisierungshinweis.** Erkennt im Hintergrund neue Archiv-Revisionen über `/health` und blendet ein dezentes Aktualisieren-Banner ein.
+- **Einklappbare Filtergruppen & Tastaturhilfe.** Gruppen in der Sidebar lassen sich dauerhaft ein- und ausklappen; das `?`-Popover zeigt nun auch die Tastaturkürzel (`/`, `j`, `k`, `Enter`, `Esc`).
+- **Inline-Dialog für „Filter merken“ & Inline-Validierung.** Kein Browser-`prompt()` mehr beim Speichern von Filtern; umgekehrte Datums- oder Dauerbereiche bieten direkt einen 1-Klick-Button **Tauschen**.
 - **Dynamische Trefferzahlen.** Die Filter zeigen, wie viele VODs zur jeweiligen Option passen, wenn alle anderen Filter aktiv bleiben.
 - **Fehlertolerante Suche.** Bei Tippfehlern in Namen und Aliasen erscheinen gekennzeichnete ähnliche Treffer.
 - **Mehrere Streamer.** Die Auswahl per Checkbox bleibt in geteilten Links, gespeicherten Filtern, RSS und Exporten erhalten.
 - **Hilfe bei null Treffern.** Direkte Links entfernen gezielt die Filter, die Treffer verhindern. Die erwartete Trefferzahl steht am Link.
 - **Verlauf und Einstellungen.** Das Uhrsymbol öffnet bis zu zehn lokale Suchbegriffe. Der Verlauf lässt sich löschen oder abschalten. Der Browser merkt sich Ansicht, Seitengröße und Sortierung.
-- **Streamer-Profile.** Eigene Links führen zu Kennzahlen, Aliasen, Plattformverteilung, Aufnahmekalender, RSS und einem durchsuchbaren VOD-Archiv.
+- **Streamer-Profile.** Eigene Links führen zu Kennzahlen, Aliasen, klickbarer Plattformverteilung, Aufnahmekalender, Merken-/Kopieren-Aktionen, RSS und einem durchsuchbaren VOD-Archiv.
+
+### Verbessert
+- **Einheitliche Aktionen in allen Ansichten.** Auch Tabellen- und Kachelansicht bieten nun `✓` (Gesehen), `☆`/`★` (Merkliste), `🔗` (Link kopieren) und direkte Mehrteiler-Links (`T1`, `T2`, …).
+- **Browser-Verlauf.** Tab-Wechsel, Filter und Seitenwechsel werden sauber in der Browser-History (`pushState`/`popstate`) unterstützt.
+- **Performance & Caching.** Serverseitiger Snapshot-Cache für Statistik, Unmapped-Report und häufige `/api/vods`-Abfragen; Autocomplete im VOD-Tab nutzt vorhandene Facetten ohne zusätzlichen Request; `/search/health` ergänzt.
+- **CI-Absicherung.** GitHub Actions führt nun zusätzlich `aiohttp`-HTTP-Routentests, `node --check` und die jsdom-UI-Interaktionstests aus.
 
 ### Behoben
+- **Statistik → Streamer-Filter.** Die Top-Streamer-Tabelle gruppiert jetzt nach eindeutiger `streamer_id`, verlinkt direkt aufs Profil und setzt die korrekte Streamer-Auswahl in der Sidebar.
 - **Filter kombinieren.** Suchoperatoren und Seitenfilter für Plattform, Quelle und Streamer gelten zusammen. Mehrere Plattformen innerhalb einer Auswahl bleiben Alternativen. Auch widersprüchliche Angaben zur Teilezahl liefern jetzt keine Treffer.
 - **Volltextsuche.** Die Suche findet Titel aus laufenden Uploads und berücksichtigt auch Suchbegriffe und Aliase in anderen Schriftsystemen. Bei umbenannten Topics aktualisiert sich der dateibasierte Index auch ohne neue VODs.
 - **Filteranzeige.** Die Trefferzahlen je Quelle berücksichtigen den ausgewählten Monat. Manuelle Zeiträume und die Streamer-Auswahl bleiben korrekt sichtbar. Reset leert auch das Suchfeld der Streamer-Liste.

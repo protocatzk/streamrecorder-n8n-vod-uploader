@@ -67,22 +67,32 @@
           <div class="help-examples">
             <button type="button" class="help-ex" data-insert='streamer:@name '><code>streamer:@name</code><span>Nach Streamer filtern</span></button>
             <button type="button" class="help-ex" data-insert='platform:twitch '><code>platform:twitch</code><span>Nach Plattform filtern</span></button>
+            <button type="button" class="help-ex" data-insert='-platform:tiktok '><code>-platform:tiktok</code><span>Plattform ausschließen</span></button>
             <button type="button" class="help-ex" data-insert='"exakte Phrase" '><code>"exakte Phrase"</code><span>Exakte Wortfolge suchen</span></button>
             <button type="button" class="help-ex" data-insert='-clip '><code>-wort</code><span>Begriff ausschließen</span></button>
             <button type="button" class="help-ex" data-insert='parts>1 '><code>parts&gt;1</code><span>Nur Mehrteiler anzeigen</span></button>
+          </div>
+          <div class="help-shortcuts">
+            <div class="help-pop-head" style="margin-top:10px;"><span>Tastaturkürzel</span></div>
+            <div class="shortcut-grid">
+              <span><kbd class="kbd">/</kbd> Suche fokussieren</span>
+              <span><kbd class="kbd">j</kbd> / <kbd class="kbd">k</kbd> Treffer wählen</span>
+              <span><kbd class="kbd">Enter</kbd> Treffer öffnen</span>
+              <span><kbd class="kbd">Esc</kbd> Popover schließen</span>
+            </div>
           </div>
         </div>
       </div>
 
       <div class="mode-row">
         <div class="mode-tabs" id="modeTabs" role="tablist">
-          <button type="button" class="mode-tab active" data-mode="all">VODs</button>
-          <button type="button" class="mode-tab" data-mode="streamers">Streamer</button>
-          <button type="button" class="mode-tab" data-mode="favorites">Merkliste<span class="tab-cnt" id="favTabCnt"></span></button>
-          <button type="button" class="mode-tab" data-mode="stats">Statistik</button>
+          <button type="button" class="mode-tab active" data-mode="all" role="tab" aria-selected="true">VODs</button>
+          <button type="button" class="mode-tab" data-mode="streamers" role="tab" aria-selected="false">Streamer</button>
+          <button type="button" class="mode-tab" data-mode="favorites" role="tab" aria-selected="false">Merkliste<span class="tab-cnt" id="favTabCnt"></span></button>
+          <button type="button" class="mode-tab" data-mode="stats" role="tab" aria-selected="false">Statistik</button>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <button type="button" class="pill-btn mobile-filter-btn" id="mobileFilterBtn">Filter</button>
+          <button type="button" class="pill-btn mobile-filter-btn" id="mobileFilterBtn" aria-expanded="false" aria-controls="sidebar">Filter</button>
           <div class="kpi-strip" id="archiveKpis"></div>
         </div>
       </div>
@@ -95,93 +105,144 @@
           <span class="facet-title">Filter</span>
           <button type="button" class="pill-btn" id="closeSidebarBtn">Fertig ×</button>
         </div>
-        <div class="facet-group">
+        <div class="facet-group" data-group="platform">
           <div class="facet-head">
-            <span class="facet-title">Plattform</span>
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Plattform</span><span class="facet-caret" aria-hidden="true">▾</span></button>
             <button class="link-reset" id="resetAllBtn" type="button">Reset</button>
           </div>
-          <div id="platformFacets"></div>
-        </div>
-
-        <div class="facet-group" id="streamerGroup">
-          <div class="facet-head"><span class="facet-title">Streamer</span><button id="clearStreamers" class="link-reset" type="button" hidden>Auswahl löschen</button></div>
-          <input type="search" id="streamerFilterInput" class="side-search" placeholder="Streamer filtern…" aria-label="Streamer-Liste filtern" />
-          <div id="streamerSelect" role="group" aria-label="Streamer auswählen"></div>
-        </div>
-
-        <div class="facet-group">
-          <div class="facet-head"><span class="facet-title">Quelle</span></div>
-          <div class="chip-grid" id="sourceChips">
-            <button type="button" class="f-chip active" data-source="all">Alle</button>
-            <button type="button" class="f-chip" data-source="streamrecorder">SR<span class="cnt" data-src-cnt="streamrecorder"></span></button>
-            <button type="button" class="f-chip" data-source="rss">RSS<span class="cnt" data-src-cnt="rss"></span></button>
-            <button type="button" class="f-chip" data-source="legacy">Legacy<span class="cnt" data-src-cnt="legacy"></span></button>
-            <button type="button" class="f-chip" data-source="manual">Manuell<span class="cnt" data-src-cnt="manual"></span></button>
+          <div class="facet-body">
+            <div id="platformFacets"></div>
           </div>
         </div>
 
-        <div class="facet-group">
-          <div class="facet-head"><span class="facet-title">Zeitraum</span></div>
-          <div class="chip-grid" id="dateModeChips" style="margin-bottom:6px;">
-            <button type="button" class="f-chip active" data-datemode="recorded">Aufnahme</button>
-            <button type="button" class="f-chip" data-datemode="uploaded">Upload</button>
+        <div class="facet-group" id="streamerGroup" data-group="streamer">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Streamer</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+            <button id="clearStreamers" class="link-reset" type="button" hidden>Auswahl löschen</button>
           </div>
-          <div class="chip-grid" id="dateQuickChips">
-            <button type="button" class="f-chip active" data-range="all">Alle</button>
-            <button type="button" class="f-chip" data-range="1d">Heute</button>
-            <button type="button" class="f-chip" data-range="7d">7T</button>
-            <button type="button" class="f-chip" data-range="30d">30T</button>
-            <button type="button" class="f-chip" data-range="90d">90T</button>
-          </div>
-          <div class="date-stack">
-            <input type="date" id="dateFrom" class="date-input" aria-label="Von" />
-            <input type="date" id="dateTo" class="date-input" aria-label="Bis" />
+          <div class="facet-body">
+            <input type="search" id="streamerFilterInput" class="side-search" placeholder="Streamer filtern…" aria-label="Streamer-Liste filtern" />
+            <div id="streamerSelect" role="group" aria-label="Streamer auswählen"></div>
           </div>
         </div>
 
-        <div class="facet-group">
-          <div class="facet-head"><span class="facet-title">Dauer</span></div>
-          <div class="chip-grid" id="durChips">
-            <button type="button" class="f-chip active" data-dur="all">Alle</button>
-            <button type="button" class="f-chip" data-dur="short">&lt;30m</button>
-            <button type="button" class="f-chip" data-dur="med">30m–2h</button>
-            <button type="button" class="f-chip" data-dur="long">&gt;2h</button>
+        <div class="facet-group" data-group="source">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Quelle</span><span class="facet-caret" aria-hidden="true">▾</span></button>
           </div>
-          <div class="duration-range">
-            <input id="min_minutes" class="date-input" type="number" min="0" placeholder="Min. ab" aria-label="Mindestdauer in Minuten">
-            <input id="max_minutes" class="date-input" type="number" min="1" placeholder="Min. bis" aria-label="Höchstdauer in Minuten">
-          </div>
-        </div>
-
-        <div class="facet-group">
-          <div class="facet-head"><span class="facet-title">Größe</span></div>
-          <div class="chip-grid" id="sizeChips">
-            <button type="button" class="f-chip active" data-size="all">Alle</button>
-            <button type="button" class="f-chip" data-size="sm">&lt;500M</button>
-            <button type="button" class="f-chip" data-size="md">0.5–2G</button>
-            <button type="button" class="f-chip" data-size="lg">&gt;2G</button>
+          <div class="facet-body">
+            <div class="chip-grid" id="sourceChips">
+              <button type="button" class="f-chip active" data-source="all">Alle</button>
+              <button type="button" class="f-chip" data-source="streamrecorder">SR<span class="cnt" data-src-cnt="streamrecorder"></span></button>
+              <button type="button" class="f-chip" data-source="rss">RSS<span class="cnt" data-src-cnt="rss"></span></button>
+              <button type="button" class="f-chip" data-source="legacy">Legacy<span class="cnt" data-src-cnt="legacy"></span></button>
+              <button type="button" class="f-chip" data-source="manual">Manuell<span class="cnt" data-src-cnt="manual"></span></button>
+            </div>
           </div>
         </div>
 
-        <div class="facet-group">
-          <label class="facet-title" for="parts">Teile</label>
-          <select class="side-select" id="parts">
-            <option value="">Alle</option>
-            <option value="single">Einzelvideo</option>
-            <option value="multi">Mehrteiler</option>
-          </select>
+        <div class="facet-group" data-group="date">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Zeitraum</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+          </div>
+          <div class="facet-body">
+            <div class="chip-grid" id="dateModeChips" style="margin-bottom:6px;">
+              <button type="button" class="f-chip active" data-datemode="recorded">Aufnahme</button>
+              <button type="button" class="f-chip" data-datemode="uploaded">Upload</button>
+            </div>
+            <div class="chip-grid" id="dateQuickChips">
+              <button type="button" class="f-chip active" data-range="all">Alle</button>
+              <button type="button" class="f-chip" data-range="1d">Heute</button>
+              <button type="button" class="f-chip" data-range="7d">7T</button>
+              <button type="button" class="f-chip" data-range="30d">30T</button>
+              <button type="button" class="f-chip" data-range="90d">90T</button>
+            </div>
+            <div class="date-stack">
+              <input type="date" id="dateFrom" class="date-input" aria-label="Von" />
+              <input type="date" id="dateTo" class="date-input" aria-label="Bis" />
+            </div>
+            <div id="dateValidation" class="inline-warn" role="alert" hidden></div>
+          </div>
         </div>
-        <div class="facet-group">
-          <label class="facet-title" for="mapping">Topic</label>
-          <select class="side-select" id="mapping">
-            <option value="">Alle</option>
-            <option value="mapped">Mit Topic</option>
-            <option value="unmapped">Ohne Topic</option>
-          </select>
+
+        <div class="facet-group" data-group="dur">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Dauer</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+          </div>
+          <div class="facet-body">
+            <div class="chip-grid" id="durChips">
+              <button type="button" class="f-chip active" data-dur="all">Alle</button>
+              <button type="button" class="f-chip" data-dur="short">&lt;30m</button>
+              <button type="button" class="f-chip" data-dur="med">30m–2h</button>
+              <button type="button" class="f-chip" data-dur="long">&gt;2h</button>
+            </div>
+            <div class="duration-range">
+              <input id="min_minutes" class="date-input" type="number" min="0" placeholder="Min. ab" aria-label="Mindestdauer in Minuten">
+              <input id="max_minutes" class="date-input" type="number" min="1" placeholder="Min. bis" aria-label="Höchstdauer in Minuten">
+            </div>
+            <div id="durValidation" class="inline-warn" role="alert" hidden></div>
+          </div>
+        </div>
+
+        <div class="facet-group" data-group="size">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Größe</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+          </div>
+          <div class="facet-body">
+            <div class="chip-grid" id="sizeChips">
+              <button type="button" class="f-chip active" data-size="all">Alle</button>
+              <button type="button" class="f-chip" data-size="sm">&lt;500M</button>
+              <button type="button" class="f-chip" data-size="md">0.5–2G</button>
+              <button type="button" class="f-chip" data-size="lg">&gt;2G</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="facet-group" data-group="parts">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Teile</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+          </div>
+          <div class="facet-body">
+            <select class="side-select" id="parts" aria-label="Teile">
+              <option value="">Alle</option>
+              <option value="single">Einzelvideo</option>
+              <option value="multi">Mehrteiler</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="facet-group" data-group="mapping">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Topic</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+          </div>
+          <div class="facet-body">
+            <select class="side-select" id="mapping" aria-label="Topic">
+              <option value="">Alle</option>
+              <option value="mapped">Mit Topic</option>
+              <option value="unmapped">Ohne Topic</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="facet-group" data-group="status">
+          <div class="facet-head">
+            <button type="button" class="facet-toggle" aria-expanded="true"><span class="facet-title">Status</span><span class="facet-caret" aria-hidden="true">▾</span></button>
+            <span class="facet-count" id="watchedSummary"></span>
+          </div>
+          <div class="facet-body">
+            <label class="switch-row"><span>Nur ungesehene</span><input type="checkbox" id="unwatchedOnly" /></label>
+          </div>
         </div>
       </aside>
 
       <section class="main-col">
+        <div id="updateBanner" class="update-banner" role="status" hidden>
+          <span>Neue VODs im Archiv verfügbar.</span>
+          <div class="update-banner-actions">
+            <button type="button" class="pill-btn pill-cyan" id="refreshArchiveBtn">Aktualisieren</button>
+            <button type="button" class="link-reset" id="dismissUpdateBtn" aria-label="Hinweis ausblenden">×</button>
+          </div>
+        </div>
         <section id="profilePanel" aria-label="Streamer-Profil" hidden></section>
         <div class="panel" id="histPanel" hidden>
           <div class="hist-head">
@@ -203,8 +264,27 @@
               <option value="name">Name A–Z</option>
             </select>
           </div>
+          <div class="toolbar-right" id="favoritesToolbarControls" style="display:none;">
+            <button type="button" class="pill-btn" id="exportBackupBtn">Backup ↓</button>
+            <button type="button" class="pill-btn" id="importBackupBtn">Import ↑</button>
+            <input type="file" id="importBackupInput" accept="application/json,.json" hidden />
+          </div>
           <div class="toolbar-right" id="vodToolbarControls">
-            <button type="button" class="pill-btn" id="saveFilterBtn">Filter merken</button>
+            <div class="save-filter-wrap">
+              <button type="button" class="pill-btn" id="saveFilterBtn" aria-expanded="false" aria-controls="saveFilterPopover">Filter merken</button>
+              <div id="saveFilterPopover" class="help-popover save-filter-popover" hidden>
+                <form id="saveFilterForm">
+                  <div class="help-pop-head">
+                    <span>Filter speichern</span>
+                    <button type="button" class="clear-x show" id="cancelSaveFilter" aria-label="Abbrechen">×</button>
+                  </div>
+                  <div class="save-filter-row">
+                    <input type="text" id="saveFilterName" class="side-search" style="margin-bottom:0;" placeholder="Name für den Filter…" maxlength="80" required />
+                    <button type="submit" class="btn-open">Speichern</button>
+                  </div>
+                </form>
+              </div>
+            </div>
             <button type="button" class="pill-btn" id="shareFilterBtn" title="Aktuelle Filter-URL kopieren">Teilen</button>
             <a class="pill-btn" id="filterFeedLink" href="#" target="_blank" rel="noopener">RSS ↗</a>
             <a class="pill-btn" id="exportCsvLink" href="#">CSV ↓</a>

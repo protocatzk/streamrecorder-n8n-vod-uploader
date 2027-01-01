@@ -1220,3 +1220,184 @@ a.tag-streamer:hover, .profile-back:hover { text-decoration: underline; }
   .search-right .kbd { display: none; }
   .search-input { padding-right: 94px; }
 }
+
+/* Einklappbare Filtergruppen, Plattform-Ausschluss, Inline-Validierung, Gesehen-Status, Live-Banner */
+.facet-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+}
+.facet-caret {
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.facet-group.collapsed .facet-caret { transform: rotate(-90deg); }
+.facet-group.collapsed .facet-body { display: none; }
+.facet-group.collapsed .facet-head { margin-bottom: 0; }
+
+.plat-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.plat-row .facet-check { flex: 1; min-width: 0; }
+.plat-excl-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.plat-excl-btn:hover { border-color: rgba(244, 63, 94, 0.5); color: var(--rose); }
+.plat-excl-btn.active {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.6);
+  color: var(--rose);
+  font-weight: 700;
+}
+.plat-row.is-excluded .facet-check { opacity: 0.55; text-decoration: line-through; }
+
+.inline-warn {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.inline-warn[hidden] { display: none; }
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 8px;
+  font-size: 11px;
+  color: var(--text-soft);
+}
+.shortcut-grid span { display: inline-flex; align-items: center; gap: 5px; }
+
+.save-filter-wrap { position: relative; }
+.save-filter-popover { width: min(320px, 86vw); left: 0; right: auto; }
+.save-filter-row { display: flex; gap: 6px; align-items: center; }
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: rgba(34, 211, 238, 0.1);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  color: var(--text);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.update-banner[hidden] { display: none; }
+.update-banner-actions { display: flex; align-items: center; gap: 8px; }
+
+.btn-watched {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.btn-watched:hover { color: var(--emerald); border-color: rgba(16, 185, 129, 0.5); }
+.btn-watched.is-watched {
+  color: var(--emerald);
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+.vod-card.is-watched .vod-title,
+.grid-card.is-watched .vod-title,
+tr.is-watched td:nth-child(3) {
+  opacity: 0.65;
+}
+.tag-watched {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--emerald);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+.tag-new {
+  background: rgba(34, 211, 238, 0.16);
+  color: var(--cyan);
+  border-color: rgba(34, 211, 238, 0.5);
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.table-parts, .grid-parts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.part-mini {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.part-mini:hover { border-color: var(--accent); color: #fff; }
+
+.profile-plat-btn {
+  cursor: pointer;
+  font-family: inherit;
+}
+.profile-plat-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.active-chip.chip-excl {
+  background: rgba(244, 63, 94, 0.15);
+  color: #fda4af;
+}
+
+.watched-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
