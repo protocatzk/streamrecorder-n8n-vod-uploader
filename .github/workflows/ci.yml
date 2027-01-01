@@ -16,18 +16,35 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            vod-uploader/requirements-dev.txt
-            topic-search/requirements.txt
+          cache-dependency-path: vod-uploader/requirements-dev.txt
 
       - name: Install test dependencies
-        run: pip install -r vod-uploader/requirements-dev.txt -r topic-search/requirements.txt
+        run: pip install -r vod-uploader/requirements-dev.txt
 
       - name: Bytecode syntax check
         run: python -m py_compile vod-uploader/*.py topic-search/*.py scripts/*.py
 
       - name: Run pytest
         run: pytest -q
+
+  topic-search-http-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            vod-uploader/requirements-dev.txt
+            topic-search/requirements.txt
+
+      - name: Install aiohttp and pytest
+        run: pip install -r vod-uploader/requirements-dev.txt -r topic-search/requirements.txt
+
+      - name: Run topic-search & topic-merge HTTP tests
+        run: pytest -q tests/test_topic_search.py tests/test_topic_merge.py
 
   frontend-tests:
     runs-on: ubuntu-latest
