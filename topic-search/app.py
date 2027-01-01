@@ -10,7 +10,9 @@ import os
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from collections import Counter
+from collections.abc import Iterable
+from datetime import date, datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
@@ -105,9 +107,9 @@ def _iso_to_date_str(value: str) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
-    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
-        return text[:10]
     try:
+        if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+            return date.fromisoformat(text[:10]).isoformat()
         return datetime.fromisoformat(text.replace("Z", "+00:00")).strftime("%Y-%m-%d")
     except Exception:
         return ""
@@ -236,6 +238,40 @@ def _matches_streamer(item: dict[str, Any], streamer: str) -> bool:
     return any(normalize_key(name) == key for name in names) if key else streamer in names
 
 
+def _near_name(a: str, b: str, edits: int) -> bool:
+    """Bounded insertions, deletions, substitutions and adjacent transpositions."""
+    if abs(len(a) - len(b)) > edits:
+        return False
+    if not edits:
+        return a == b
+    for i, (left, right) in enumerate(zip(a, b)):
+        if left == right:
+            continue
+        a, b = a[i:], b[i:]
+        return (
+            _near_name(a[1:], b[1:], edits - 1)
+            or _near_name(a[1:], b, edits - 1)
+            or _near_name(a, b[1:], edits - 1)
+            or (a[:2] == b[:2][::-1] and _near_name(a[2:], b[2:], edits - 1))
+        )
+    return True
+
+
+def _similar_streamers(query: str, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Never reinterpret explicit operators, exclusions, quoted phrases or numeric IDs.
+    key = normalize_key(query)
+    if not 4 <= len(key) <= 48 or key.isdecimal():
+        return []
+    if not re.fullmatch(r"@?[\w. -]+", query) or re.search(r"(?:^|\s)-", query):
+        return []
+    choices = [(row, [normalize_key(s) for s in [row["name"], *row["aliases"]]]) for row in rows]
+    for distance in ((1, 2) if len(key) >= 8 else (1,)):
+        matches = [row for row, names in choices if any(_near_name(key, name, distance) for name in names)]
+        if matches:
+            return matches
+    return []
+
+
 def _effective_date(item: dict[str, Any], date_mode: str = "recorded") -> str:
     if date_mode == "uploaded":
         return str(item.get("date_up") or item.get("date_rec") or item.get("date_ymd") or "")
@@ -328,6 +364,9 @@ def _enrich_vod(item: dict[str, Any], topic_meta: dict[str, Any] | None = None) 
     item["source"] = src
     item["streamer"] = streamer
     item["streamer_key"] = normalize_key(topic_name or streamer)
+    item["streamer_id"] = f"topic:{tid}" if tid > 0 else ""
+    if tid <= 0 and item["streamer_key"]:
+        item["streamer_id"] = "user:" + item["streamer_key"]
     item["topic_name"] = topic_name
     item["topic_display_name"] = topic_display
     item["aliases"] = list(meta.get("aliases") or [])
@@ -396,6 +435,7 @@ def build_rss_xml(
 
 class SearchIndex:
     def __init__(self) -> None:
+        self._directories: dict[str, dict[str, dict[str, Any]]] = {}
         self._topics_mtime: float | None = None
         self._index_mtime: float | None = None
         self._jobs_mtime: float | None = None
@@ -668,6 +708,7 @@ class SearchIndex:
             )
 
             # Atomarer Swap der fertigen Snapshots im Speicher.
+            self._directories.clear()
             self._topics = topics
             self._vods_by_topic = sorted_by_topic
             self._all_vods = all_vods
@@ -715,6 +756,7 @@ class SearchIndex:
         logger.info("Topic-Index aktualisiert: %d Topics geladen.", len(self._topics))
 
     def _load_vods(self) -> None:
+        self._directories.clear()
         by_topic: dict[int, dict[int, dict[str, Any]]] = {}
 
         def add_entry(topic_id: int, message_id: int, item: dict[str, Any]) -> None:
@@ -875,150 +917,172 @@ class SearchIndex:
             "date_max": max(dates) if dates else "",
         }
 
-    @staticmethod
-    def _compute_facets(
-        month_items: list[dict[str, Any]],
-        source_items: list[dict[str, Any]],
-        all_vods: list[dict[str, Any]],
-        date_mode: str = "recorded",
-    ) -> dict[str, Any]:
-        plat_counts: dict[str, int] = {}
-        src_counts: dict[str, int] = {"streamrecorder": 0, "rss": 0, "legacy": 0, "manual": 0}
-        month_counts: dict[str, int] = {}
-        streamer_map: dict[str, dict[str, Any]] = {}
+    def _directory(self, date_mode: str) -> dict[str, dict[str, Any]]:
+        """Aggregate the archive once per index snapshot and date mode."""
+        if date_mode in self._directories:
+            return self._directories[date_mode]
 
-        # Plattform-/Streamer-Basis immer aus all_vods (fuer stabile Checkboxes & Dropdown)
-        for v in all_vods:
-            plat = v.get("platform") or ""
-            if plat:
-                plat_counts[plat] = plat_counts.get(plat, 0) + 1
-            s_key = v.get("streamer_key") or ""
-            if s_key:
-                bucket = streamer_map.get(s_key)
-                if bucket is None:
-                    bucket = {
-                        "key": s_key,
-                        "name": v.get("topic_name") or v.get("streamer") or s_key,
-                        "topic_id": int(v.get("topic_id") or 0),
-                        "topic_url": v.get("topic_url") or "",
-                        "aliases": v.get("aliases") or [],
-                        "count": 0,
-                        "size_mb": 0.0,
-                        "last_date": "",
-                    }
-                    streamer_map[s_key] = bucket
-                bucket["count"] += 1
-                bucket["size_mb"] += float(v.get("size_mb_num") or 0.0)
-                d = _effective_date(v, date_mode)
-                if d > bucket["last_date"]:
-                    bucket["last_date"] = d
-                if not bucket["topic_id"] and int(v.get("topic_id") or 0) > 0:
-                    bucket["topic_id"] = int(v["topic_id"])
-                    bucket["topic_url"] = v.get("topic_url") or ""
+        def empty_stats() -> dict[str, Any]:
+            return {"count": 0, "multi_count": 0, "duration_sec": 0, "size_mb": 0,
+                    "last_date": "", "platforms": set()}
 
-        # Quellen vor eigenem Quellen-Filter zaehlen (damit alle Chips stets Zahlen zeigen)
-        for v in source_items:
-            src = v.get("source") or ""
-            if src in src_counts:
-                src_counts[src] += 1
+        buckets = {}
+        for tid, topic in self._topics.items():
+            sid = f"topic:{tid}"
+            buckets[sid] = {
+                **empty_stats(),
+                "id": sid, "key": normalize_key(topic["display_name"]) or f"topic{tid}",
+                "name": topic["display_name"], "aliases": topic["aliases"],
+                "topic_id": tid, "topic_url": topic["topic_url"],
+            }
+        for v in self._all_vods:
+            sid = v["streamer_id"]
+            if not sid:
+                continue
+            if sid not in buckets:
+                buckets[sid] = {
+                    **empty_stats(),
+                    "id": sid, "key": v["streamer_key"] or f'topic{v["topic_id"]}',
+                    "name": v["topic_name"] or v["streamer"] or sid, "aliases": v["aliases"],
+                    "topic_id": v["topic_id"], "topic_url": v["topic_url"],
+                }
+            row = buckets[sid]
+            row["count"] += 1
+            row["multi_count"] += int(v["parts"] > 1)
+            row["duration_sec"] += v["duration_sec"]
+            row["size_mb"] += v["size_mb_num"]
+            row["last_date"] = max(row["last_date"], _effective_date(v, date_mode))
+            if v["platform"]:
+                row["platforms"].add(v["platform"])
+        for row in buckets.values():
+            row["duration_sec"] = round(row["duration_sec"])
+            row["size_mb"] = round(row["size_mb"], 1)
+            row["platforms"] = sorted(row["platforms"])
+        ordered = sorted(buckets.values(), key=lambda row: (-row["count"], row["name"].lower()))
+        self._directories[date_mode] = {row["id"]: row for row in ordered}
+        return self._directories[date_mode]
 
-        # Monats-Histogramm aus der aktuellen Treffermenge (vor Monats-Filter)
-        for v in month_items:
-            mo = _effective_month(v, date_mode)
-            if mo:
-                month_counts[mo] = month_counts.get(mo, 0) + 1
-
-        platforms_out = [
-            {"id": pid, "count": cnt}
-            for pid, cnt in sorted(plat_counts.items(), key=lambda x: (-x[1], x[0]))
-        ]
-        months_out = [
-            {"key": mkey, "label": _MONTH_LABELS.get(mkey[5:7], mkey[5:7]), "count": cnt}
-            for mkey, cnt in sorted(month_counts.items())
-        ][-12:]
-        streamers_out = sorted(
-            (
-                {**b, "size_mb": round(b["size_mb"], 1)}
-                for b in streamer_map.values()
-            ),
-            key=lambda x: (-x["count"], x["name"].lower()),
-        )[:250]
-
+    def get_profile(self, identity: str) -> dict[str, Any] | None:
+        row = self._directory("recorded").get(identity)
+        if not row:
+            return None
+        vods = (self._vods_by_topic.get(row["topic_id"], []) if row["topic_id"]
+                else [v for v in self._all_vods if v["streamer_id"] == identity])
+        days = Counter(v["date_rec"] for v in vods if v["date_rec"])
         return {
-            "platforms": platforms_out,
-            "sources": src_counts,
-            "months": months_out,
-            "streamers": streamers_out,
+            **row, "first_recording": min(days, default=""), "last_recording": max(days, default=""),
+            "activity": dict(sorted(days.items())),
+            "platform_counts": dict(Counter(v["platform"] or "Unbekannt" for v in vods).most_common()),
         }
 
-    @staticmethod
-    def _matches_filters(
-        item: dict[str, Any],
-        *,
-        mode: str = "all",
-        platforms: set[str] | None = None,
-        source: str = "",
-        streamers: tuple[str, ...] = (),
-        date_mode: str = "recorded",
-        month: str = "",
-        date_from: str = "",
-        date_to: str = "",
-        dur: str = "",
-        size: str = "",
-        multi_only: bool = False,
-        min_parts: int = 0,
-        max_parts: int | None = None,
-    ) -> bool:
-        parts = int(item.get("parts") or 1)
-        if (mode == "multi" or multi_only) and parts <= 1:
-            return False
-        if min_parts > 0 and parts < min_parts:
-            return False
-        if max_parts is not None and parts > max_parts:
-            return False
-        if mode == "unmapped" and int(item.get("topic_id") or 0) > 0:
-            return False
-        if platforms is not None:
-            if str(item.get("platform") or "").strip().lower() not in platforms:
-                return False
-        if source and source != "all":
-            if str(item.get("source") or "").strip().lower() != source:
-                return False
-        for streamer in streamers:
-            if not _matches_streamer(item, streamer):
-                return False
-        if month:
-            if _effective_month(item, date_mode) != month:
-                return False
-        if date_from or date_to:
-            item_date = _effective_date(item, date_mode)
-            if not item_date:
-                return False
-            if date_from and item_date < date_from:
-                return False
-            if date_to and item_date > date_to:
-                return False
-        if dur and dur != "all":
-            sec = float(item.get("duration_sec") or 0.0)
-            if sec <= 0:
-                return False
-            if dur == "short" and sec >= 1800:
-                return False
-            if dur == "med" and (sec < 1800 or sec > 7200):
-                return False
-            if dur == "long" and sec <= 7200:
-                return False
-        if size and size != "all":
-            mb = float(item.get("size_mb_num") or 0.0)
-            if mb <= 0:
-                return False
-            if size == "sm" and mb >= 500:
-                return False
-            if size == "md" and (mb < 500 or mb > 2048):
-                return False
-            if size == "lg" and mb <= 2048:
-                return False
-        return True
+    def _filter_vods(
+        self, pool: list[dict[str, Any]], *, parsed: dict[str, Any], profile: str,
+        platforms: set[str], source: str, streamers: set[str], topic: str, date_mode: str,
+        month: str, date_from: str, date_to: str, today: str, dur: str, size: str,
+        parts: str, mapping: str, min_minutes: int, max_minutes: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+        # A VOD failing only one selection contributes to alternatives in that group.
+        # Keep the query and profile fixed, even when suggesting ways to widen a filter.
+        directory = self._directory(date_mode)
+        legacy_names = [s for s in streamers if not s.startswith(("topic:", "user:"))]
+        counts = {key: Counter() for key in (
+            "platform", "streamer", "source", "month", "dur", "size", "parts", "mapping", "range"
+        )}
+        totals = Counter()
+        near_misses = Counter()
+        matched = []
+        try:
+            end = date.fromisoformat(today)
+        except ValueError:
+            end = date.today()
+        ranges = {f"{n}d": date.fromordinal(max(1, end.toordinal() - n + 1)).isoformat()
+                  for n in (1, 7, 30, 90)}
+        end_iso = end.isoformat()
+
+        for v in pool:
+            sid = v["streamer_id"]
+            if profile and sid != profile:
+                continue
+            if parsed["platforms"] and v["platform"] not in parsed["platforms"]:
+                continue
+            if parsed["source"] not in ("", "all", v["source"]):
+                continue
+            if parsed["streamer"] and not _matches_streamer(v, parsed["streamer"]):
+                continue
+            n = v["parts"]
+            if n < parsed["min_parts"] or (parsed["max_parts"] is not None and n > parsed["max_parts"]):
+                continue
+
+            day = _effective_date(v, date_mode)
+            sec, mb = v["duration_sec"], v["size_mb_num"]
+            length = ("short" if sec < 1800 else "med" if sec <= 7200 else "long") if sec > 0 else ""
+            volume = ("sm" if mb < 500 else "md" if mb <= 2048 else "lg") if mb > 0 else ""
+            values = {
+                "platform": v["platform"], "streamer": sid, "source": v["source"], "month": day[:7],
+                "dur": length, "size": volume, "parts": "multi" if n > 1 else "single",
+                "mapping": "mapped" if v["topic_id"] > 0 else "unmapped",
+            }
+            failed = []
+            if platforms and v["platform"] not in platforms:
+                failed.append("platform")
+            if streamers and sid not in streamers:
+                if not legacy_names or not any(_matches_streamer(v, s) for s in legacy_names):
+                    failed.append("streamer")
+            if topic and str(v["topic_id"]) != topic:
+                failed.append("topic_id")
+            if source and source != v["source"]:
+                failed.append("source")
+            if month and month != day[:7]:
+                failed.append("month")
+            if (date_from or date_to) and (not day or day < date_from or (date_to and day > date_to)):
+                failed.append("range")
+            if ((dur and dur != length) or (min_minutes and sec < min_minutes * 60)
+                    or (max_minutes and not 0 < sec <= max_minutes * 60)):
+                failed.append("dur")
+            if size and size != volume:
+                failed.append("size")
+            if parts and parts != values["parts"]:
+                failed.append("parts")
+            if mapping and mapping != values["mapping"]:
+                failed.append("mapping")
+
+            if not failed:
+                matched.append(v)
+            elif not matched:
+                near_misses[tuple(failed)] += 1
+            if len(failed) <= 1:
+                for key, value in values.items():
+                    if not failed or failed[0] == key:
+                        totals[key] += 1
+                        if value:
+                            counts[key][value] += 1
+            # Quick ranges replace both date inputs and the selected month.
+            if not failed or all(key in ("range", "month") for key in failed):
+                totals["range"] += 1
+                for key, start in ranges.items():
+                    if start <= day <= end_iso:
+                        counts["range"][key] += 1
+
+        alternatives = []
+        if not matched and near_misses:
+            fewest = min(map(len, near_misses))
+            alternatives = [{"remove": keys, "count": n} for keys, n in near_misses.most_common()
+                            if len(keys) == fewest][:3]
+        streamer_rows = [
+            {"id": sid, "key": row["key"], "name": row["name"], "topic_id": row["topic_id"],
+             "aliases": row["aliases"], "count": counts["streamer"][sid]}
+            for sid, row in directory.items() if row["count"] and (not profile or profile == sid)
+        ]
+        facets = {
+            "platforms": [{"id": p, "count": counts["platform"][p]} for p in self._platforms],
+            "streamers": streamer_rows,
+            "sources": {s: counts["source"][s] for s in ("streamrecorder", "rss", "legacy", "manual")},
+            "months": [{"key": m, "label": _MONTH_LABELS.get(m[5:7], m[5:7]), "count": n}
+                       for m, n in sorted(counts["month"].items())[-12:]],
+            "totals": totals,
+            **{k: counts[k] for k in ("dur", "size", "parts", "mapping", "range")},
+        }
+        return matched, facets, alternatives
 
     def _query_vods_fts_keys(self, query: str) -> list[dict[str, Any]] | None:
         fts_query = _build_fts_query(query)
@@ -1085,6 +1149,8 @@ class SearchIndex:
         source: str = "",
         streamer: str = "",
         topic_id: str = "",
+        profile: str = "",
+        today: str = "",
         date_mode: str = "recorded",
         month: str = "",
         date_from: str = "",
@@ -1114,7 +1180,7 @@ class SearchIndex:
         if plat_set and query_platforms:
             platforms = plat_set & query_platforms
         src_clean = (source or "").strip().lower()
-        streamers = tuple(filter(None, ((streamer or "").strip(), parsed_q["streamer"])))
+        streamers = {name.strip() for name in streamer.split(",") if name.strip()}
         dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
         month_clean = (month or "").strip()[:7]
         d_from = _iso_to_date_str(date_from)
@@ -1165,18 +1231,14 @@ class SearchIndex:
                             continue
                     pool.append(vod)
 
-        if mapping in ("mapped", "unmapped"):
-            pool = [v for v in pool if (int(v.get("topic_id") or 0) > 0) == (mapping == "mapped")]
-        if parts_filter == "single":
-            pool = [v for v in pool if int(v.get("parts") or 1) == 1]
-        if min_minutes or max_minutes:
-            pool = [v for v in pool if 0 < v["duration_sec"]
-                    and min_minutes * 60 <= v["duration_sec"]
-                    and (not max_minutes or v["duration_sec"] <= max_minutes * 60)]
-
+        directory = self._directory(dm_clean)
+        similar = []
+        if not pool and has_text_terms and not profile:
+            similar = _similar_streamers(q, (s for s in directory.values() if s["count"]))
+            if similar:
+                ids = {s["id"] for s in similar}
+                pool = [v for v in self._all_vods if v["streamer_id"] in ids]
         topic_filter = str(topic_id or "").strip()
-        if topic_filter:
-            pool = [item for item in pool if str(item.get("topic_id") or "") == topic_filter]
 
         # Exakte Phrasen & Ausschluesse (-term) nachpruefen
         if parsed_q["phrases"] or parsed_q["excludes"]:
@@ -1192,39 +1254,24 @@ class SearchIndex:
                 )
             ]
 
-        # Vor Quellen-Filter filtern, damit SR/RSS/Legacy-Chips stets ihre Trefferzahlen zeigen
-        pre_source = [
-            item
-            for item in pool
-            if self._matches_filters(
-                item,
-                mode=mode_clean,
-                platforms=platforms,
-                source=parsed_q["source"],
-                streamers=streamers,
-                date_mode=dm_clean,
-                month="",
-                date_from=d_from,
-                date_to=d_to,
-                dur=dur_clean,
-                size=size_clean,
-                multi_only=multi_only or parts_filter == "multi",
-                min_parts=parsed_q["min_parts"],
-                max_parts=parsed_q["max_parts"],
-            )
-        ]
-
-        if src_clean and src_clean != "all":
-            pre_month = [item for item in pre_source if str(item.get("source") or "").strip().lower() == src_clean]
-        else:
-            pre_month = pre_source
-
-        # Source counts include the selected month, the histogram includes the selected source.
-        if month_clean:
-            pre_source = [item for item in pre_source if _effective_month(item, dm_clean) == month_clean]
-            matched = [item for item in pre_month if _effective_month(item, dm_clean) == month_clean]
-        else:
-            matched = pre_month
+        if mode_clean == "multi" or multi_only:
+            if parts_filter == "single":
+                pool = []
+            parts_filter = "multi"
+        if mode_clean == "unmapped":
+            if mapping == "mapped":
+                pool = []
+            mapping = "unmapped"
+        matched, facets, alternatives = self._filter_vods(
+            pool, parsed=parsed_q, profile=profile, platforms=plat_set, streamers=streamers,
+            topic=topic_filter, source="" if src_clean == "all" else src_clean,
+            date_mode=dm_clean, month=month_clean, date_from=d_from, date_to=d_to, today=today,
+            dur=dur_clean if dur_clean in ("short", "med", "long") else "",
+            size=size_clean if size_clean in ("sm", "md", "lg") else "",
+            parts=parts_filter if parts_filter in ("multi", "single") else "",
+            mapping=mapping if mapping in ("mapped", "unmapped") else "",
+            min_minutes=min_minutes, max_minutes=max_minutes,
+        )
 
         if sort_clean == "upload_newest":
             matched = sorted(matched, key=lambda x: (_iso_to_epoch(x.get("finished_at") or ""), x.get("message_id") or 0), reverse=True)
@@ -1255,14 +1302,17 @@ class SearchIndex:
 
         total = len(matched)
         page = matched[off: off + lim]
-        facets = self._compute_facets(pre_month, pre_source, self._all_vods, date_mode=dm_clean)
-        spotlight = self._find_spotlight(
-            " ".join(parsed_q["fts_terms"]),
-            streamers[0] if streamers else "",
-            facets["streamers"],
-        )
+        spotlight = None
+        if not profile and len(streamers) <= 1:
+            selected = next(iter(streamers), parsed_q["streamer"])
+            spotlight = directory.get(selected) or self._find_spotlight(
+                " ".join(parsed_q["fts_terms"]), selected, list(directory.values()),
+            )
 
         return {
+            "profile": self.get_profile(profile) if profile else None,
+            "similar": [s["name"] for s in similar],
+            "alternatives": alternatives,
             "schema_version": SCHEMA_VERSION,
             "source": self._source,
             "engine": engine,
@@ -1387,86 +1437,22 @@ class SearchIndex:
         q_norm = normalize_key(q_raw)
         sort_clean = (sort or "count").strip().lower()
 
-        buckets: dict[str, dict[str, Any]] = {}
-        represented_topic_ids: set[int] = set()
-
-        for v in self._all_vods:
-            s_key = v.get("streamer_key") or normalize_key(v.get("streamer") or "")
-            tid = int(v.get("topic_id") or 0)
-            if not s_key and tid > 0:
-                s_key = f"topic{tid}"
-            if not s_key:
-                continue
-            group = f"topic:{tid}" if tid > 0 else s_key
-            b = buckets.get(group)
-            if b is None:
-                b = {
-                    "key": s_key,
-                    "name": v.get("topic_display_name") or v.get("topic_name") or v.get("streamer") or s_key,
-                    "topic_id": tid,
-                    "topic_url": v.get("topic_url") or "",
-                    "aliases": list(v.get("aliases") or []),
-                    "count": 0,
-                    "size_mb": 0.0,
-                    "multi_count": 0,
-                    "last_date": "",
-                    "platforms": set(),
-                }
-                buckets[group] = b
-            b["duration_sec"] = b.get("duration_sec", 0) + v.get("duration_sec", 0)
-            b["count"] += 1
-            b["size_mb"] += float(v.get("size_mb_num") or 0.0)
-            if int(v.get("parts") or 1) > 1:
-                b["multi_count"] += 1
-            d = _effective_date(v, dm_clean)
-            if d > b["last_date"]:
-                b["last_date"] = d
-            if v.get("platform"):
-                b["platforms"].add(str(v["platform"]).strip().lower())
-            if tid > 0:
-                represented_topic_ids.add(tid)
-
-        # Auch getrackte Topics ohne bisher indizierte VODs aufnehmen
-        for tid, topic in self._topics.items():
-            if tid in represented_topic_ids:
-                continue
-            t_key = normalize_key(topic["display_name"]) or f"topic{tid}"
-            buckets[f"topic:{tid}"] = {
-                "key": t_key,
-                "name": topic["display_name"],
-                "topic_id": tid,
-                "topic_url": topic["topic_url"],
-                "aliases": list(topic["aliases"]),
-                "count": 0,
-                "size_mb": 0.0,
-                "multi_count": 0,
-                "last_date": "",
-                "platforms": set(),
-            }
-
-        items: list[dict[str, Any]] = []
-        for b in buckets.values():
+        directory = self._directory(dm_clean)
+        items = []
+        for row in directory.values():
             if q_raw:
-                fields = [b["name"], b["key"], *b["aliases"], *b["platforms"]]
-                if not (b["topic_id"] and q_raw == str(b["topic_id"])) and not any(
+                fields = [row["name"], row["key"], *row["aliases"], *row["platforms"]]
+                if not (row["topic_id"] and q_raw == str(row["topic_id"])) and not any(
                     q_raw in field.lower() or (q_norm and q_norm in normalize_key(field))
                     for field in fields
                 ):
                     continue
-            items.append({
-                "key": b["key"],
-                "name": b["name"],
-                "topic_id": b["topic_id"],
-                "topic_url": b["topic_url"],
-                "aliases": b["aliases"],
-                "count": b["count"],
-                "duration_sec": round(b.get("duration_sec", 0)),
-                "size_mb": round(b["size_mb"], 1),
-                "multi_count": b["multi_count"],
-                "last_date": b["last_date"],
-                "platforms": sorted(b["platforms"]),
-            })
+            items.append(row)
 
+        similar = []
+        if q_raw and not items:
+            similar = _similar_streamers(query.strip(), directory.values())
+            items = list(similar)
         if sort_clean == "name":
             items.sort(key=lambda x: x["name"].lower())
         elif sort_clean == "recent":
@@ -1486,6 +1472,7 @@ class SearchIndex:
             "channel": f"@{CHANNEL_USERNAME}" if CHANNEL_USERNAME else FORUM_CHAT_ID,
             "archive": self._archive_summary,
             "total": len(items),
+            "similar": [s["name"] for s in similar],
             "count": len(items),
             "results": items,
         }
@@ -1718,6 +1705,13 @@ def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] 
     streamer = (query.get("streamer") or "").strip()
     topic_id_raw = (query.get("topic_id") or "").strip()
     q_text = (query.get("q") or "").strip()
+    profile_id = (query.get("profile") or "").strip()
+    if profile_id:
+        profile = INDEX._directory("recorded").get(profile_id)
+        if profile:
+            name = profile["name"]
+            return (f"RippersArchiv · {name}", f'{profile["count"]} archivierte VODs von {name} im RippersArchiv.',
+                    PUBLIC_SEARCH_URL + "?" + urlencode({"profile": profile_id}))
     if not streamer and not topic_id_raw and not q_text:
         return None
 
@@ -1735,9 +1729,13 @@ def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] 
             desc = f"{vod_cnt} archivierte VODs für {name} im RippersArchiv."
             url_params["topic_id"] = str(tid)
     if streamer:
-        title_parts.append(streamer)
-        cnt = sum(1 for v in INDEX._all_vods if _matches_streamer(v, streamer))
-        desc = f"{cnt} archivierte VODs von {streamer} im RippersArchiv."
+        directory = INDEX._directory("recorded")
+        names = [directory.get(key, {}).get("name", key) for key in streamer.split(",")]
+        title_parts.append(", ".join(names[:3]) + (" …" if len(names) > 3 else ""))
+        if len(names) == 1:
+            cnt = (directory[streamer]["count"] if streamer in directory
+                   else sum(1 for v in INDEX._all_vods if _matches_streamer(v, streamer)))
+            desc = f"{cnt} archivierte VODs von {names[0]} im RippersArchiv."
         url_params["streamer"] = streamer
     if q_text:
         short_q = q_text[:48] + ("…" if len(q_text) > 48 else "")
@@ -1923,6 +1921,8 @@ def _extract_vod_filter_kwargs(request: web.Request, *, default_limit: int = 30,
         "platform": request.query.get("platform", ""),
         "source": request.query.get("source", ""),
         "streamer": request.query.get("streamer", ""),
+        "profile": request.query.get("profile", ""),
+        "today": request.query.get("today", ""),
         "topic_id": request.query.get("topic_id", ""),
         "date_mode": request.query.get("date_mode", "recorded"),
         "month": request.query.get("month", ""),
@@ -2008,7 +2008,9 @@ async def handle_filter_feed(request: web.Request) -> web.Response:
     kw = _extract_vod_filter_kwargs(request, default_limit=50, max_limit=100)
     kw["offset"] = 0
     data = INDEX.search_vods(**kw)
-    label_parts = [p for p in (data["query"], kw["streamer"], kw["platform"], kw["source"]) if p and p != "all"]
+    directory = INDEX._directory("recorded")
+    names = [directory.get(key, {}).get("name", key) for key in kw["streamer"].split(",")]
+    label_parts = [p for p in ((data["profile"] or {}).get("name"), data["query"], ", ".join(names), kw["platform"], kw["source"]) if p and p != "all"]
     title = "RippersArchiv · " + (" / ".join(label_parts) if label_parts else "Filter")
     ch_url = f"https://t.me/{CHANNEL_USERNAME}" if CHANNEL_USERNAME else build_topic_url(1)
     xml_body = build_rss_xml(

@@ -594,7 +594,10 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual([s["name"] for s in by_name["results"]], ["@Bob", "@EmptyTracked", "Alice Archiv"])
 
             # Equal display names must retain distinct Telegram links.
-            mod.INDEX._topics[30]["display_name"] = "Alice Archiv"
+            db = StateDB(str(db_path))
+            db.set_topic_title("-10099", 30, "Alice Archiv")
+            db.close()
+            mod.INDEX.refresh_if_needed()
             same_name = mod.INDEX.get_streamers("Alice Archiv")["results"]
             self.assertEqual([(r["topic_id"], r["count"]) for r in same_name], [(10, 1), (30, 0)])
 
@@ -608,6 +611,101 @@ class TopicSearchTests(unittest.TestCase):
             self.assertIn('/static/app.js', page["text"])
             app_js_text = (mod.STATIC_DIR / "app.js").read_text(encoding="utf-8")
             self.assertIn('/api/streamers', app_js_text)
+
+    def test_dynamic_facets_and_minimal_filter_relaxation(self) -> None:
+        mod = self._profile_archive()
+        search = mod.INDEX.search_vods
+        result = search(platform="twitch", source="rss", today="2026-03-03")
+        self.assertEqual(result["total"], 0)
+        self.assertEqual({tuple(a["remove"]): a["count"] for a in result["alternatives"]},
+                         {("source",): 2, ("platform",): 1})
+        facets = result["facets"]
+        self.assertEqual({p["id"]: p["count"] for p in facets["platforms"]}, {"twitch": 0, "youtube": 1})
+        self.assertEqual(facets["sources"]["streamrecorder"], 2)
+        self.assertEqual(facets["totals"]["dur"], 0)
+        result = search("platform:twitch", platform="youtube", size="lg")
+        self.assertEqual(result["alternatives"], [{"remove": ("platform", "size"), "count": 2}])
+        self.assertFalse(search("definitelynomatch", parts_filter="multi")["alternatives"])
+
+        facets = search(streamer="topic:10", today="2026-03-03", dur="short")["facets"]
+        self.assertEqual(facets["dur"], {"short": 1, "long": 1})
+        self.assertEqual(facets["size"], {"sm": 1})
+        self.assertEqual(facets["parts"], {"single": 1})
+        self.assertEqual(facets["mapping"], {"mapped": 1})
+        self.assertEqual(facets["range"], {"1d": 1, "7d": 1, "30d": 1, "90d": 1})
+        self.assertEqual({s["id"]: s["count"] for s in facets["streamers"]},
+                         {"topic:10": 1, "topic:20": 0, "user:alice": 1})
+        self.assertEqual(search(min_minutes=150)["facets"]["dur"], {"long": 1, "short": 2, "med": 1})
+
+    def test_fuzzy_search_respects_operators_and_filters(self) -> None:
+        mod = self._profile_archive()
+        for fts in (True, False):
+            with mock.patch.object(mod.INDEX, "_fts_available", fts):
+                search = mod.INDEX.search_vods
+                self.assertEqual(search("Alcie")["total"], 4)
+                self.assertEqual(search("Alcie", source="rss")["total"], 1)
+                self.assertEqual(search("Alice")["similar"], [])
+                self.assertEqual(search("NgihtOwl")["similar"], ["Alice"])
+                self.assertEqual(search("NgihtOwl")["total"], 2)
+                for q in ('"Alcie"', 'streamer:Alcie', 'Alcie -abc', 'Alc', '1234'):
+                    self.assertEqual(search(q)["total"], 0, q)
+        self.assertEqual(mod.INDEX.get_streamers("NgihtOwl")["results"][0]["id"], "topic:10")
+
+    def test_multi_streamer_profile_feeds_and_export(self) -> None:
+        mod = self._profile_archive()
+        search = mod.INDEX.search_vods
+        selection = "topic:10,user:alice"
+        self.assertEqual(search(streamer=selection)["total"], 3)
+        self.assertEqual(search(streamer="NightOwl,Second")["total"], 3)
+        self.assertEqual(search("streamer:Second", streamer=selection)["total"], 0)
+        self.assertEqual(search(streamer=selection, parts_filter="multi")["total"], 1)
+        self.assertEqual(search(streamer="topic:20")["total"], 1)
+        self.assertEqual(search(profile="user:alice")["total"], 1)
+        self.assertEqual(search(profile="topic:30")["profile"]["count"], 0)
+        self.assertIsNone(search(profile="topic:999")["profile"])
+        self.assertEqual(search(profile="topic:999")["total"], 0)
+        data = search("Morning", profile="topic:10")
+        self.assertEqual(data["total"], 1)
+        profile = data["profile"]
+        self.assertEqual(profile["count"], 2)
+        self.assertEqual(profile["duration_sec"], 11400)
+        self.assertEqual(profile["first_recording"], "2026-01-01")
+        self.assertEqual(profile["last_recording"], "2026-03-03")
+        self.assertEqual(profile["activity"], {"2026-01-01": 1, "2026-03-03": 1})
+        self.assertEqual(profile["platform_counts"], {"twitch": 1, "youtube": 1})
+        for params, total in [({"profile": "topic:10"}, 2), ({"streamer": selection}, 3)]:
+            req = SimpleNamespace(query={**params, "format": "json"}, headers={}, remote="127.0.0.1")
+            export = asyncio.run(mod.handle_export(req))
+            self.assertEqual(json.loads(export.text)["exported"], total)
+            feed = asyncio.run(mod.handle_filter_feed(req))
+            self.assertEqual(feed.text.count("<item>"), total)
+            self.assertNotIn("Other Show", feed.text)
+            self.assertIn("Alice", mod._build_dynamic_og_meta(req)[0])
+
+    def _profile_archive(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = str(Path(tmpdir.name) / "state.db")
+        db = StateDB(path)
+        db.save_topics({"-10099": {"NightOwl": 10, "Second": 20, "Empty": 30}})
+        for tid in (10, 20):
+            db.set_topic_title("-10099", tid, "Alice")
+        for mid, tid, title, day, duration, platform, source in [
+            (101, 10, "Morning Show", "2026-03-03", "10:00", "twitch", "streamrecorder"),
+            (102, 10, "Evening Show", "2026-01-01", "3:00:00", "youtube", "rss"),
+            (201, 20, "Other Show", "2026-02-02", "1:00:00", "twitch", "streamrecorder"),
+            (301, 0, "Legacy Show", "2026-03-02", "20:00", "youtube", "legacy"),
+        ]:
+            db.append_vod_index({
+                "topic_id": tid, "message_id": mid, "message_ids": [102, 103] if mid == 102 else [mid],
+                "streamer": "Alice", "title": title, "recorded_at": day, "finished_at": day,
+                "duration": duration, "size_mb": 100, "platform": platform, "source": source,
+                "direct_url": "" if tid else "https://t.me/c/99/301",
+            })
+        db.close()
+        mod = _load_topic_search({"FORUM_CHAT_ID": "-10099", "STATE_DB_FILE": path})
+        mod.INDEX.refresh_if_needed()
+        return mod
 
     def test_search_rev_skips_reload_on_unrelated_writes_and_security_headers(self) -> None:
         with tempfile.TemporaryDirectory(prefix="topic_search_rev_") as tmpdir:

@@ -13,6 +13,101 @@ let acItems = [];
 
 const FAV_STORAGE_KEY = 'ra_search_favorites_v1';
 
+const settingsKey = 'ra_search_settings_v1';
+const historyPanel = document.getElementById('historyPanel');
+const historyButton = document.getElementById('historyBtn');
+const historyEnabled = document.getElementById('historyEnabled');
+const preferences = loadPreferences();
+historyEnabled.checked = preferences.historyEnabled !== false;
+let historyTimer;
+
+function loadPreferences() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(settingsKey));
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {history: []};
+    saved.history = Array.isArray(saved.history) && saved.historyEnabled !== false
+      ? saved.history.filter(q => typeof q === 'string').slice(0, 10) : [];
+    return saved;
+  } catch {
+    return {history: []};
+  }
+}
+
+function savePreference(key, value) {
+  preferences[key] = value;
+  try {
+    localStorage.setItem(settingsKey, JSON.stringify(preferences));
+  } catch {
+    showSearchToast('Speichern im Browser nicht möglich.');
+  }
+}
+
+function rememberSearch() {
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  const q = state.q;
+  if (!historyEnabled.checked || !q || preferences.history[0] === q) return;
+  const previous = preferences.history.filter(term => term.toLowerCase() !== q.toLowerCase());
+  savePreference('history', [q, ...previous].slice(0, 10));
+}
+
+function renderHistory() {
+  const list = document.getElementById('historyList');
+  document.getElementById('clearHistory').hidden = !preferences.history.length;
+  list.innerHTML = preferences.history.map((term, i) => `
+    <div><button type="button" class="history-term" data-use="${i}">${esc(term)}</button>
+    <button class="link-reset" type="button" aria-label="Suche entfernen" data-delete="${i}">×</button></div>`
+  ).join('') || '<p>Keine gespeicherten Suchen</p>';
+}
+
+function toggleHistory(open) {
+  historyPanel.hidden = !open;
+  historyButton.setAttribute('aria-expanded', String(open));
+  if (open) {
+    hideAutocomplete();
+    helpPopover.hidden = true;
+    helpBtn.classList.remove('active');
+    renderHistory();
+  }
+}
+
+historyButton.onclick = () => toggleHistory(historyPanel.hidden);
+document.getElementById('historyList').onclick = e => {
+  const {use, delete: remove} = e.target.dataset;
+  if (remove !== undefined) {
+    savePreference('history', preferences.history.filter((_, i) => i !== Number(remove)));
+    renderHistory();
+  } else if (use !== undefined) {
+    state.q = preferences.history[Number(use)];
+    document.getElementById('qInput').value = state.q;
+    state.offset = 0;
+    toggleHistory(false);
+    rememberSearch();
+    runQuery();
+  }
+};
+document.getElementById('clearHistory').onclick = () => {
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  savePreference('history', []);
+  renderHistory();
+};
+historyEnabled.onchange = () => {
+  if (!historyEnabled.checked) preferences.history = [];
+  savePreference('historyEnabled', historyEnabled.checked);
+  renderHistory();
+};
+document.addEventListener('click', e => {
+  if (!historyPanel.hidden && !e.target.closest('#historyPanel, #historyBtn') && e.target.isConnected) toggleHistory(false);
+});
+
+function selectPreference(id, requested, fallback) {
+  const select = document.getElementById(id);
+  select.value = requested;
+  if (!select.value) select.value = fallback;
+  return select.value;
+}
+
 function loadFavorites() {
   try {
     const raw = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) || '{}');
@@ -67,6 +162,7 @@ function toggleVodFavorite(vod) {
     message_id: vod.message_id,
     title: vod.title || 'VOD',
     streamer: vod.streamer || '',
+    streamer_id: vod.streamer_id,
     aliases: vod.aliases || [],
     topic_display_name: vod.topic_display_name || vod.topic_name || '',
     topic_url: vod.topic_url || '',
@@ -103,7 +199,8 @@ const state = {
   q: '',
   mode: 'all',
   platforms: new Set(),
-  streamer: '',
+  streamers: new Set(),
+  profile: '',
   topicId: '',
   topicName: '',
   source: 'all',
@@ -189,7 +286,11 @@ function streamerAndTopicTags(v, q) {
   const streamer = v.streamer || '';
   const topicName = v.topic_id > 0 ? (v.topic_display_name || v.topic_name || '') : '';
   const out = [];
-  if (streamer) out.push(`<span class="tag tag-streamer">Streamer: ${highlight(streamer, q)}</span>`);
+  if (streamer) {
+    const label = 'Streamer: ' + highlight(streamer, q);
+    out.push(v.streamer_id || v.topic_id ? `<a class="tag tag-streamer" href="${profileUrl(v)}">${label}</a>`
+      : `<span class="tag tag-streamer">${label}</span>`);
+  }
   if (topicName) out.push(`<a class="tag tag-topic" href="${esc(v.topic_url)}" target="_blank" rel="noopener" title="Telegram-Topic öffnen">Topic: ${highlight(topicName, q)} ↗</a>`);
   return out.join(' ');
 }
@@ -208,7 +309,7 @@ function uploadLabel(v) {
 function activeFilterCount() {
   let n = 0;
   if (state.platforms.size) n += state.platforms.size;
-  if (state.streamer) n += 1;
+  n += state.streamers.size;
   if (state.topicId) n += 1;
   if (state.source !== 'all') n += 1;
   if (state.dateMode !== 'recorded') n += 1;
@@ -232,7 +333,8 @@ function syncUrl() {
   setOrDel('q', state.q);
   setOrDel('mode', state.mode !== 'all' ? state.mode : '');
   setOrDel('platform', Array.from(state.platforms).sort().join(','));
-  setOrDel('streamer', state.streamer);
+  setOrDel('streamer', [...state.streamers].sort().join(','));
+  setOrDel('profile', state.profile);
   setOrDel('topic_id', state.topicId);
   setOrDel('source', state.source !== 'all' ? state.source : '');
   setOrDel('date_mode', state.dateMode !== 'recorded' ? state.dateMode : '');
@@ -243,9 +345,12 @@ function syncUrl() {
   setOrDel('size', state.size !== 'all' ? state.size : '');
   url.searchParams.delete('multi');
   filterFields.forEach(field => setOrDel(field.id, field.value));
-  setOrDel('streamer_sort', state.streamerSort === 'count' ? '' : state.streamerSort);
-  setOrDel('sort', state.sort !== 'newest' ? state.sort : '');
-  setOrDel('view', state.view !== 'list' ? state.view : '');
+  // Keep explicit defaults in shared URLs even when the recipient prefers another view.
+  for (const [key, value, fallback] of [
+    ['streamer_sort', state.streamerSort, 'count'], ['sort', state.sort, 'newest'], ['view', state.view, 'list'],
+  ]) {
+    if (value !== fallback || url.searchParams.has(key)) url.searchParams.set(key, value);
+  }
   window.history.replaceState({}, '', url);
 }
 
@@ -271,13 +376,60 @@ function renderKpis(archive, channel) {
 
 }
 
-function renderSourceCounts(sources) {
-  if (!sources) return;
-  document.querySelectorAll('[data-src-cnt]').forEach(el => {
-    const key = el.dataset.srcCnt;
-    const val = Number(sources[key] || 0);
-    el.textContent = val > 0 ? fmtNum(val) : '0';
-  });
+function renderFacetCounts(facets) {
+  const count = (key, value) => (value === 'all' || !value
+    ? facets.totals?.[key]
+    : facets[key === 'source' ? 'sources' : key]?.[value]) || 0;
+  for (const [group, key] of [['source', 'source'], ['dateQuick', 'range'], ['dur', 'dur'], ['size', 'size']]) {
+    document.querySelectorAll('#' + group + 'Chips .f-chip').forEach(button => {
+      let badge = button.querySelector('.cnt');
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'cnt';
+        button.append(badge);
+      }
+      badge.textContent = fmtNum(count(key, button.dataset[key]));
+    });
+  }
+  for (const key of ['parts', 'mapping']) {
+    for (const option of document.getElementById(key).options) {
+      option.dataset.label ||= option.textContent;
+      option.textContent = option.dataset.label + ' (' + fmtNum(count(key, option.value)) + ')';
+    }
+  }
+}
+
+function renderEmpty(data) {
+  const host = document.getElementById('resultsHost');
+  const alternatives = data.alternatives || [];
+  const labels = {platform: 'Plattform', streamer: 'Streamer', topic_id: 'Topic', source: 'Quelle',
+    month: 'Monat', range: 'Zeitraum', dur: 'Dauer', size: 'Größe', parts: 'Teile', mapping: 'Topic-Zuordnung'};
+  const params = {range: ['from', 'to'], dur: ['dur', 'min_minutes', 'max_minutes']};
+  const link = (remove, title) => {
+    const url = new URL(window.location.href);
+    for (const key of remove) (params[key] || [key]).forEach(param => url.searchParams.delete(param));
+    return `<a class="pill-btn" href="${esc(url.search || '?')}">${esc(title)}</a>`;
+  };
+  let message = 'Versuche einen kürzeren Suchbegriff oder prüfe die Schreibweise.';
+  if (alternatives.length) message = 'Diese Änderungen ergeben Treffer mit deiner Suche.';
+  else if (state.profile && !data.profile?.count) message = 'Für dieses Profil sind keine VODs archiviert.';
+  else if (!state.q) message = 'Für diese Auswahl sind keine VODs verfügbar.';
+  if (state.dateTo && state.dateFrom > state.dateTo) message = 'Das Startdatum liegt nach dem Enddatum.';
+  const max = Number(document.getElementById('max_minutes').value);
+  if (max && Number(document.getElementById('min_minutes').value) > max) message = 'Die Mindestdauer ist größer als die Höchstdauer.';
+  host.innerHTML = `<div class="empty"><strong>Keine Treffer</strong><p>${message}</p>
+    <div class="empty-actions">
+      ${alternatives.map(a => link(a.remove, 'Ohne ' + a.remove.map(k => labels[k]).join(' und ') + ' · ' + fmtNum(a.count) + ' Treffer')).join('')}
+      ${state.q ? link(['q'], 'Suchtext entfernen') : ''}
+      ${activeFilterCount() ? '<button type="button" class="pill-btn" id="emptyReset">Filter zurücksetzen</button>' : ''}
+    </div></div>`;
+  document.getElementById('emptyReset')?.addEventListener('click', () => resetFilters(true));
+}
+
+function renderSimilar(names) {
+  const notice = document.getElementById('searchNotice');
+  notice.hidden = !names?.length;
+  notice.textContent = names?.length ? 'Ähnliche Streamer gefunden · ' + names.slice(0, 4).join(', ') : '';
 }
 
 function currentFilterParams() {
@@ -285,7 +437,8 @@ function currentFilterParams() {
   if (state.q) params.set('q', state.q);
   params.set('mode', 'all');
   if (state.platforms.size) params.set('platform', Array.from(state.platforms).join(','));
-  if (state.streamer) params.set('streamer', state.streamer);
+  if (state.streamers.size) params.set('streamer', [...state.streamers].sort().join(','));
+  if (state.profile) params.set('profile', state.profile);
   if (state.topicId) params.set('topic_id', state.topicId);
   if (state.source !== 'all') params.set('source', state.source);
   if (state.dateMode !== 'recorded') params.set('date_mode', state.dateMode);
@@ -346,26 +499,32 @@ function renderPlatformFacets(platforms) {
 }
 
 function renderStreamerOptions(streamers) {
-  if (Array.isArray(streamers)) {
-    cachedStreamers = streamers;
-  }
+  if (streamers) cachedStreamers = streamers;
   const q = document.getElementById('streamerFilterInput').value.trim().toLowerCase();
-  const filtered = q
-    ? cachedStreamers.filter(s => matchesName(q, [s.name, s.key, ...(s.aliases || [])]))
-    : cachedStreamers;
-  const sig = JSON.stringify([state.streamer, filtered.map(s => [s.key, s.name, s.count])]);
-  const sel = document.getElementById('streamerSelect');
-  if (sig !== lastStreamerSig) {
-    lastStreamerSig = sig;
-    sel.innerHTML = '<option value="">Alle</option>' + filtered.map(s =>
-      `<option value="${esc(s.key)}">${esc(s.name)} (${fmtNum(s.count)})</option>`
-    ).join('');
-    if (state.streamer && !filtered.some(s => s.key === state.streamer)) {
-      const current = cachedStreamers.find(s => s.key === state.streamer);
-      sel.add(new Option(current?.name || state.streamer, state.streamer), 1);
-    }
-  }
-  sel.value = state.streamer;
+  const host = document.getElementById('streamerSelect');
+  const filtered = cachedStreamers.filter(s => !q || matchesName(q, [s.name, s.key, s.topic_id, ...s.aliases]));
+  const selected = state.streamers;
+  document.getElementById('clearStreamers').hidden = !selected.size;
+  const sig = JSON.stringify([[...selected], filtered.map(s => [s.id, s.name, s.count])]);
+  if (sig === lastStreamerSig) return;
+  lastStreamerSig = sig;
+  const focused = document.activeElement?.dataset.streamerId;
+  const scroll = host.scrollTop;
+  host.innerHTML = filtered.map(s => `
+    <label class="facet-check">
+      <input type="checkbox" data-streamer-id="${esc(s.id)}" ${selected.has(s.id) ? 'checked' : ''}>
+      <span>${esc(s.name)} <small>${s.topic_id ? '#' + s.topic_id : 'Ohne Topic'}</small></span>
+      <span class="facet-count">${fmtNum(s.count)}</span>
+    </label>`).join('') || '<span class="facet-count">Keine passenden Streamer</span>';
+  if (focused) Array.from(host.querySelectorAll('input')).find(el => el.dataset.streamerId === focused)?.focus({preventScroll:true});
+  host.scrollTop = scroll;
+}
+
+function setStreamers(ids) {
+  state.streamers = new Set(ids);
+  state.topicId = state.topicName = '';
+  state.offset = 0;
+  runQuery();
 }
 
 function renderHistogram(months) {
@@ -398,6 +557,103 @@ function renderHistogram(months) {
   });
 }
 
+function profileUrl(s) {
+  const identity = s.streamer_id || s.id || (s.topic_id ? 'topic:' + s.topic_id : 'user:' + s.key);
+  return '?' + new URLSearchParams({profile: identity});
+}
+
+let calendarMonth = '';
+function renderProfile(profile) {
+  const panel = document.getElementById('profilePanel');
+  panel.hidden = !state.profile;
+  if (!state.profile) return;
+  if (!profile) {
+    panel.innerHTML = '<div class="empty">Profil nicht gefunden. <a href="?mode=streamers">Alle Streamer</a></div>';
+    return;
+  }
+  const p = profile;
+  document.title = p.name + ' · RippersArchiv';
+  const rss = p.topic_id ? basePrefix + '/feed/' + p.topic_id + '.xml'
+    : filterFeedApi + '?' + new URLSearchParams({profile: p.id});
+  const dates = [p.first_recording, p.last_recording].filter(Boolean).map(formatDate);
+  const metrics = [['VODs', fmtNum(p.count)], ['Gesamtdauer', fmtDurAvg(p.duration_sec)],
+    ['Speicher', fmtSize(p.size_mb)], ['Aufnahmen', [...new Set(dates)].join(' – ') || '–']];
+  panel.innerHTML = `
+    <div class="profile-summary">
+      <a class="profile-back" href="?mode=streamers">← Alle Streamer</a>
+      <div class="profile-name"><span class="spot-avatar">${esc(p.name.replace(/^@/, '').slice(0, 1).toUpperCase())}</span>
+        <h1>${esc(p.name)}</h1><span class="facet-count">${p.topic_id ? '#' + p.topic_id : 'Ohne Topic'}</span>
+      </div>
+      ${p.aliases.length ? `<div class="profile-aliases">${p.aliases.map(esc).join(' · ')}</div>` : ''}
+      <dl>${metrics.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+      <div class="chip-grid">${Object.entries(p.platform_counts).map(([platform, count]) =>
+        `<span class="tag"><i class="p-dot" style="background:${platColor(platform)}"></i>${esc(platform)} · ${fmtNum(count)}</span>`).join('')}</div>
+      <div class="profile-links">
+        ${p.topic_id ? `<a class="pill-btn pill-cyan" href="${esc(p.topic_url)}" target="_blank" rel="noopener">Telegram ↗</a>` : ''}
+        <a class="pill-btn" href="${esc(rss)}" target="_blank" rel="noopener">Profil-RSS ↗</a>
+        <a class="pill-btn" href="?">Gesamtes Archiv</a>
+      </div>
+    </div>
+    <div id="profileCalendar"></div>`;
+  renderCalendar(p.activity);
+}
+
+function formatDate(iso) {
+  return iso.split('-').reverse().join('.');
+}
+
+function renderCalendar(activity) {
+  const host = document.getElementById('profileCalendar');
+  const months = [...new Set(Object.keys(activity).map(day => day.slice(0, 7)))].sort();
+  if (!months.length) {
+    host.innerHTML = '<span class="facet-count">Noch keine Aufnahmedaten</span>';
+    return;
+  }
+  if (!months.includes(calendarMonth)) {
+    const requested = state.dateFrom.slice(0, 7) || state.month;
+    calendarMonth = months.includes(requested) ? requested : months.at(-1);
+  }
+  const [year, month] = calendarMonth.split('-').map(Number);
+  const start = (new Date(year, month - 1, 1).getDay() + 6) % 7;
+  const length = new Date(year, month, 0).getDate();
+  const index = months.indexOf(calendarMonth);
+  host.innerHTML = `
+    <div class="calendar-head">
+      <button class="link-reset" type="button" aria-label="Voriger aktiver Monat" data-step="-1" ${index === 0 ? 'disabled' : ''}>‹</button>
+      <select aria-label="Aufnahmemonat" class="select-sm">${months.map(m =>
+        `<option value="${m}" ${m === calendarMonth ? 'selected' : ''}>${new Date(m + '-01T12:00:00').toLocaleDateString('de-DE', {year:'numeric', month:'long'})}</option>`).join('')}</select>
+      <button class="link-reset" type="button" aria-label="Nächster aktiver Monat" data-step="1" ${index === months.length - 1 ? 'disabled' : ''}>›</button>
+    </div>
+    <div class="calendar-days">
+      ${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(day => `<span>${day}</span>`).join('')}
+      ${'<span></span>'.repeat(start)}
+      ${Array.from({length}, (_, i) => {
+        const day = calendarMonth + '-' + String(i + 1).padStart(2, '0');
+        const n = activity[day];
+        if (!n) return `<span>${i + 1}</span>`;
+        const selected = state.dateMode === 'recorded' && day === state.dateFrom && day === state.dateTo;
+        const label = formatDate(day) + ' · ' + fmtNum(n) + (n === 1 ? ' VOD' : ' VODs');
+        return `<button data-day="${day}" class="level-${Math.min(n, 3)}" type="button" title="${label}" aria-label="${label}" aria-pressed="${selected}">${i + 1}</button>`;
+      }).join('')}
+    </div><span class="facet-count">Aufnahmetag zum Filtern wählen</span>`;
+  host.querySelector('select').onchange = e => { calendarMonth = e.target.value; renderCalendar(activity); };
+  host.querySelectorAll('[data-step]').forEach(btn => btn.onclick = () => {
+    calendarMonth = months[index + Number(btn.dataset.step)];
+    renderCalendar(activity);
+  });
+  host.querySelectorAll('[data-day]').forEach(btn => btn.onclick = () => {
+    const day = btn.getAttribute('aria-pressed') === 'true' ? '' : btn.dataset.day;
+    state.dateMode = 'recorded';
+    state.month = '';
+    state.dateFrom = state.dateTo = day;
+    document.getElementById('dateFrom').value = document.getElementById('dateTo').value = day;
+    syncChipGroup('#dateModeChips', 'datemode', state.dateMode);
+    syncChipGroup('#dateQuickChips', 'range', day ? '' : 'all');
+    state.offset = 0;
+    runQuery();
+  });
+}
+
 function renderSpotlight(spot) {
   const box = document.getElementById('spotlight');
   if (!spot) {
@@ -419,15 +675,14 @@ function renderSpotlight(spot) {
       </div>
     </div>
     <div class="spot-actions">
-      <button type="button" class="pill-btn" data-spot-filter="${esc(spot.key)}">Filtern</button>
+      <button type="button" class="pill-btn" data-spot-filter="${esc(spot.id)}">Filtern</button>
+      <a class="pill-btn" href="${profileUrl(spot)}">Profil</a>
       ${spot.topic_id > 0 ? `<a class="pill-btn" href="${esc(basePrefix + '/feed/' + spot.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>` : ''}
       ${spot.topic_id > 0 ? `<a class="btn-open" href="${esc(spot.topic_url)}" target="_blank" rel="noopener">Telegram ↗</a>` : ''}
     </div>
   `;
   box.querySelector('[data-spot-filter]')?.addEventListener('click', e => {
-    state.streamer = e.currentTarget.dataset.spotFilter;
-    state.offset = 0;
-    runQuery();
+    setStreamers([e.currentTarget.dataset.spotFilter]);
   });
 }
 
@@ -436,7 +691,11 @@ function renderActiveChips() {
   if (state.q) chips.push([state.q, () => { state.q = ''; document.getElementById('qInput').value = ''; }]);
   state.platforms.forEach(p => chips.push([p, () => { state.platforms.delete(p); lastPlatSig = ''; }]));
   if (state.topicId) chips.push([`Topic: ${state.topicName || 'Unbekannt'}`, () => { state.topicId = ''; state.topicName = ''; }]);
-  if (state.streamer) chips.push([state.streamer, () => { state.streamer = ''; document.getElementById('streamerSelect').value = ''; }]);
+  state.streamers.forEach(id => {
+    const s = cachedStreamers.find(row => row.id === id);
+    const label = s ? s.name + (s.topic_id ? ' #' + s.topic_id : ' · Ohne Topic') : id;
+    chips.push([label, () => state.streamers.delete(id)]);
+  });
   if (state.source !== 'all') chips.push([state.source, () => { state.source = 'all'; syncChipGroup('#sourceChips', 'source', 'all'); }]);
   if (state.dateMode !== 'recorded') chips.push(['Upload-Datum', () => { state.dateMode = 'recorded'; syncChipGroup('#dateModeChips', 'datemode', 'recorded'); }]);
   if (state.month) chips.push([state.month, () => { state.month = ''; }]);
@@ -446,11 +705,11 @@ function renderActiveChips() {
     document.getElementById('dateTo').value = '';
     syncChipGroup('#dateQuickChips', 'range', 'all');
   }]);
-  if (state.dur !== 'all') chips.push([`Dauer: ${document.querySelector('#durChips .active')?.textContent || state.dur}`, () => { state.dur = 'all'; syncChipGroup('#durChips', 'dur', 'all'); }]);
-  if (state.size !== 'all') chips.push([`Größe: ${document.querySelector('#sizeChips .active')?.textContent || state.size}`, () => { state.size = 'all'; syncChipGroup('#sizeChips', 'size', 'all'); }]);
+  if (state.dur !== 'all') chips.push([`Dauer: ${document.querySelector('#durChips .active')?.firstChild.textContent || state.dur}`, () => { state.dur = 'all'; syncChipGroup('#durChips', 'dur', 'all'); }]);
+  if (state.size !== 'all') chips.push([`Größe: ${document.querySelector('#sizeChips .active')?.firstChild.textContent || state.size}`, () => { state.size = 'all'; syncChipGroup('#sizeChips', 'size', 'all'); }]);
   for (const field of filterFields) {
     if (!field.value) continue;
-    const label = field.selectedOptions ? field.selectedOptions[0].textContent
+    const label = field.selectedOptions ? (field.selectedOptions[0]?.dataset.label || field.selectedOptions[0]?.textContent)
       : (field.id === 'min_minutes' ? 'Ab ' : 'Bis ') + field.value + ' min';
     chips.push([label, () => { field.value = ''; }]);
   }
@@ -490,7 +749,7 @@ function renderStreamers(data) {
     if (s.duration_sec) meta.push(fmtDurAvg(s.duration_sec));
     if (Number(s.size_mb || 0) > 0) meta.push(fmtSize(s.size_mb));
     if (s.last_date) meta.push((data.date_mode === 'uploaded' ? 'Upload ' : 'Aufnahme ') + s.last_date);
-    if (!s.topic_id) meta.push('Ohne Topic');
+    meta.push(s.topic_id ? '#' + s.topic_id : 'Ohne Topic');
     const plats = (s.platforms || []).map(p =>
       `<span class="tag tag-plat"><span class="p-dot" style="background:${platColor(p)};"></span>${esc(p)}</span>`
     ).join(' ');
@@ -507,6 +766,7 @@ function renderStreamers(data) {
         </div>
         <div class="spot-actions">
           <button type="button" class="btn-fav ${saved ? 'is-fav' : ''}" data-save-streamer="${index}" aria-pressed="${saved}" aria-label="Streamer merken">${saved ? '★' : '☆'}</button>
+          <a class="pill-btn pill-cyan" href="${profileUrl(s)}">Profil</a>
           ${s.count ? `<button type="button" class="pill-btn" data-streamer-filter="${index}">VODs anzeigen</button>` : ''}
           ${s.topic_id > 0 ? `<a class="pill-btn" href="${esc(basePrefix + '/feed/' + s.topic_id + '.xml')}" target="_blank" rel="noopener">RSS ↗</a>` : ''}
           ${s.topic_id > 0 ? `<a class="btn-open" href="${esc(s.topic_url)}" target="_blank" rel="noopener">Telegram ↗</a>` : ''}
@@ -627,7 +887,8 @@ function renderStatsOverview(data) {
   });
   document.querySelectorAll('[data-stat-streamer]').forEach(btn => {
     btn.addEventListener('click', () => {
-      state.streamer = btn.dataset.statStreamer;
+      state.streamers = new Set([btn.dataset.statStreamer]);
+      state.topicId = state.topicName = '';
       setMode('all', true);
     });
   });
@@ -697,7 +958,7 @@ function renderPager(total, shownCount, hasMore) {
 document.getElementById('saveFilterBtn').addEventListener('click', () => {
   const params = currentFilterParams().toString();
   if (favorites.filters.some(f => f.params === params)) return showSearchToast('Filter bereits gemerkt.');
-  const name = window.prompt('Name für den Filter', state.q || state.topicName || state.streamer || 'Meine Suche');
+  const name = window.prompt('Name für den Filter', state.q || state.topicName || cachedStreamers.find(s => state.streamers.has(s.id))?.name || 'Meine Suche');
   if (!name?.trim()) return;
   favorites.filters.push({name: name.trim(), params});
   saveFavorites();
@@ -721,9 +982,7 @@ function renderSavedLinks(q) {
       const chip = document.createElement('span');
       chip.className = 'active-chip';
       const link = document.createElement('a');
-      const params = entry.params || new URLSearchParams(entry.topic_id
-        ? {topic_id: entry.topic_id} : {streamer: entry.key, mapping: 'unmapped'});
-      link.href = '?' + params;
+      link.href = entry.params ? '?' + entry.params : profileUrl(entry);
       link.textContent = entry.name;
       const remove = document.createElement('button');
       remove.textContent = '×';
@@ -766,8 +1025,10 @@ function renderVods(data) {
   state.kbIndex = -1;
   renderKpis(data.archive, data.channel);
   renderPlatformFacets(data.facets?.platforms || []);
-  renderSourceCounts(data.facets?.sources || null);
+  renderFacetCounts(data.facets || {});
+  renderProfile(data.profile);
   renderStreamerOptions(data.facets?.streamers || []);
+  renderActiveChips();
   renderHistogram(data.facets?.months || []);
   renderSpotlight(data.spotlight);
 
@@ -775,7 +1036,7 @@ function renderVods(data) {
   const rows = data.results || [];
   if (!rows.length) {
     document.getElementById('pager').hidden = true;
-    document.getElementById('resultsHost').innerHTML = '<div class="empty">Keine Treffer</div>';
+    renderEmpty(data);
     return;
   }
 
@@ -916,9 +1177,18 @@ function renderVodList(rows) {
 }
 
 function setMode(mode, trigger = true) {
+  toggleHistory(false);
   hideAutocomplete();
   closeSidebarDrawer();
+  if (state.profile && mode !== 'all') {
+    state.profile = '';
+    calendarMonth = '';
+    document.title = 'RippersArchiv';
+  }
   state.mode = mode;
+  document.getElementById('streamerGroup').hidden = Boolean(state.profile);
+  document.getElementById('profilePanel').hidden = !state.profile;
+  document.getElementById('searchNotice').hidden = true;
   document.getElementById('savedLinks').hidden = mode !== 'favorites';
   document.getElementById('mobileFilterBtn').hidden = mode !== 'all';
   document.getElementById('activeChips').hidden = mode !== 'all';
@@ -926,7 +1196,7 @@ function setMode(mode, trigger = true) {
   document.getElementById('qInput').placeholder = ({
     streamers: 'Streamer, Aliase oder Topic-ID suchen…',
     favorites: 'Merkliste durchsuchen…',
-  })[mode] || 'VODs, Streamer oder Aliase suchen…';
+  })[mode] || (state.profile ? 'In diesem Profil suchen…' : 'VODs, Streamer oder Aliase suchen…');
   state.offset = 0;
   state.kbIndex = -1;
   const hideSidebar = mode === 'streamers' || mode === 'stats' || mode === 'favorites';
@@ -970,6 +1240,7 @@ async function runQuery() {
     else url = `${statsApi}?date_mode=${encodeURIComponent(state.dateMode)}`;
   } else {
     const params = currentFilterParams();
+    params.set('today', shiftDaysIso(0));
     params.set('offset', String(state.offset));
     params.set('limit', String(pageSize));
     url = `${vodsApi}?${params.toString()}`;
@@ -980,14 +1251,14 @@ async function runQuery() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (signal.aborted || query !== state.q) return;
-    void suggest(query, data, signal);
+    renderSimilar(data.similar);
+    if (!state.profile) void suggest(query, data, signal);
     if (state.mode === 'streamers') renderStreamers(data);
     else if (state.mode === 'stats') {
       if (state.statsTab === 'unmapped') renderStatsUnmapped(data);
       else renderStatsOverview(data);
     } else {
       state.topicName = data.topic_name || state.topicId;
-      renderActiveChips();
       renderVods(data);
     }
   } catch (err) {
@@ -1020,16 +1291,16 @@ function hideAutocomplete() {
 }
 
 function openStreamer(s) {
-  state.topicId = s.topic_id ? String(s.topic_id) : '';
-  state.topicName = s.topic_id ? s.name : '';
-  state.streamer = s.topic_id ? '' : s.key;
-  document.getElementById('mapping').value = s.topic_id ? '' : 'unmapped';
+  state.topicId = state.topicName = '';
+  state.streamers = new Set([s.id]);
+  document.getElementById('mapping').value = '';
   state.q = '';
   document.getElementById('qInput').value = '';
   setMode('all');
 }
 
 function chooseSuggestion(item) {
+  rememberSearch();
   hideAutocomplete();
   if (item.vod) window.open(item.vod.url, '_blank', 'noopener');
   else if (item.streamer) {
@@ -1051,7 +1322,7 @@ async function suggest(query, data, signal) {
   } catch {
     // The main results remain usable if the complementary lookup fails.
   }
-  if (signal.aborted || input !== document.activeElement || query !== state.q) return;
+  if (!historyPanel.hidden || signal.aborted || input !== document.activeElement || query !== state.q) return;
   const streamers = directory ? data.results : extra;
   const vods = directory ? extra : data.results;
   const key = normKey(query);
@@ -1091,6 +1362,9 @@ async function suggest(query, data, signal) {
 // Event Bindings
 document.getElementById('qInput').addEventListener('input', e => {
   state.q = e.target.value.trim();
+  toggleHistory(false);
+  clearTimeout(historyTimer);
+  historyTimer = state.q ? setTimeout(rememberSearch, 1300) : null;
   if (state.mode === 'all') updateActionLinks();
   state.offset = 0;
   hideAutocomplete();
@@ -1098,6 +1372,7 @@ document.getElementById('qInput').addEventListener('input', e => {
   timer = setTimeout(runQuery, 160);
 });
 document.getElementById('qInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) rememberSearch();
   const dd = document.getElementById('acDropdown');
   if (!dd || dd.hidden || !acItems.length) return;
   if (e.key === 'ArrowDown') {
@@ -1116,6 +1391,7 @@ document.getElementById('qInput').addEventListener('keydown', e => {
   }
 });
 document.getElementById('qInput').addEventListener('blur', () => {
+  if (historyTimer) rememberSearch();
   setTimeout(hideAutocomplete, 150);
 });
 
@@ -1154,14 +1430,18 @@ document.getElementById('streamerFilterInput').addEventListener('input', () => {
   renderStreamerOptions(null);
 });
 document.getElementById('pageSizeSelect')?.addEventListener('change', e => {
-  pageSize = Math.max(10, Math.min(200, Number(e.target.value) || 30));
+  pageSize = Number(e.target.value);
+  savePreference('pageSize', pageSize);
   state.offset = 0;
   runQuery();
 });
 document.getElementById('shareFilterBtn')?.addEventListener('click', async () => {
   try {
     syncUrl();
-    await navigator.clipboard.writeText(window.location.href);
+    const shared = new URL(window.location.href);
+    shared.searchParams.set('sort', state.sort);
+    shared.searchParams.set('view', state.view);
+    await navigator.clipboard.writeText(shared.href);
     showSearchToast('Filter-Link kopiert.');
   } catch (_) {
     showSearchToast('Kopieren fehlgeschlagen.');
@@ -1175,19 +1455,22 @@ document.getElementById('clearBtn').addEventListener('click', () => {
   runQuery();
 });
 document.getElementById('streamerSelect').addEventListener('change', e => {
-  state.streamer = e.target.value;
-  state.topicId = '';
-  state.topicName = '';
-  state.offset = 0;
-  runQuery();
+  const ids = new Set(state.streamers);
+  const id = e.target.dataset.streamerId;
+  if (e.target.checked) ids.add(id);
+  else ids.delete(id);
+  setStreamers(ids);
 });
+document.getElementById('clearStreamers').addEventListener('click', () => setStreamers([]));
 document.getElementById('sortSelect').addEventListener('change', e => {
   state.sort = e.target.value;
+  savePreference('sort', state.sort);
   state.offset = 0;
   runQuery();
 });
 document.getElementById('streamerSortSelect').addEventListener('change', e => {
   state.streamerSort = e.target.value;
+  savePreference('streamerSort', state.streamerSort);
   runQuery();
 });
 filterFields.forEach(field => field.addEventListener('change', () => {
@@ -1283,17 +1566,19 @@ document.querySelectorAll('#sizeChips .f-chip').forEach(btn => {
 document.querySelectorAll('.view-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     state.view = btn.dataset.view;
+    savePreference('view', state.view);
     document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b === btn));
     syncUrl();
     runQuery();
   });
 });
-document.getElementById('resetAllBtn').addEventListener('click', () => {
-  state.q = ''; state.platforms.clear(); state.streamer = ''; state.topicId = ''; state.topicName = ''; state.source = 'all';
+function resetFilters(keepQuery = false) {
+  if (!keepQuery) state.q = '';
+  state.platforms.clear(); state.streamers.clear(); state.topicId = ''; state.topicName = ''; state.source = 'all';
   state.dateMode = 'recorded'; state.month = ''; state.dateFrom = ''; state.dateTo = '';
   state.dur = 'all'; state.size = 'all'; state.offset = 0;
   lastPlatSig = '';
-  document.getElementById('qInput').value = '';
+  document.getElementById('qInput').value = state.q;
   document.getElementById('streamerFilterInput').value = '';
   renderStreamerOptions(null);
   document.getElementById('dateFrom').value = '';
@@ -1305,12 +1590,9 @@ document.getElementById('resetAllBtn').addEventListener('click', () => {
   syncChipGroup('#durChips', 'dur', 'all');
   syncChipGroup('#sizeChips', 'size', 'all');
   runQuery();
-});
-document.getElementById('brandHome').addEventListener('click', e => {
-  e.preventDefault();
-  document.getElementById('resetAllBtn').click();
-  setMode('all', true);
-});
+}
+document.getElementById('resetAllBtn').addEventListener('click', () => resetFilters());
+document.getElementById('brandHome').href = '?';
 function getKbCards() {
   return Array.from(document.querySelectorAll('#resultsHost .vod-card, #resultsHost .grid-card, #resultsHost tbody tr'));
 }
@@ -1325,7 +1607,9 @@ document.addEventListener('keydown', e => {
   const tag = document.activeElement?.tagName;
   if (e.key === 'Escape') {
     if (tag === 'INPUT' || tag === 'SELECT') document.activeElement.blur();
+    if (!historyPanel.hidden) historyButton.focus();
     closeSidebarDrawer();
+    toggleHistory(false);
     hideAutocomplete();
     if (helpPopover) helpPopover.hidden = true;
     helpBtn?.classList.remove('active');
@@ -1333,7 +1617,7 @@ document.addEventListener('keydown', e => {
     updateKbFocus();
     return;
   }
-  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') {
     e.preventDefault();
     document.getElementById('qInput').focus();
@@ -1364,7 +1648,8 @@ const params = new URLSearchParams(window.location.search);
 state.q = params.get('q') || '';
 document.getElementById('qInput').value = state.q;
 (params.get('platform') || '').split(',').filter(Boolean).forEach(p => state.platforms.add(p.toLowerCase()));
-state.streamer = params.get('streamer') || '';
+state.streamers = new Set((params.get('streamer') || '').split(',').map(s => s.trim()).filter(Boolean));
+state.profile = params.get('profile') || '';
 state.topicId = params.get('topic_id') || '';
 state.source = params.get('source') || 'all';
 state.dateMode = params.get('date_mode') === 'uploaded' ? 'uploaded' : 'recorded';
@@ -1380,11 +1665,12 @@ const initMode = params.get('mode') || 'all';
 filterFields.forEach(field => { field.value = params.get(field.id) || ''; });
 if (initMode === 'multi' || /^(1|true|yes)$/i.test(params.get('multi'))) document.getElementById('parts').value = 'multi';
 if (initMode === 'unmapped') document.getElementById('mapping').value = 'unmapped';
-state.streamerSort = params.get('streamer_sort') || 'count';
-document.getElementById('streamerSortSelect').value = state.streamerSort;
-state.sort = params.get('sort') || (initMode === 'recent' ? 'upload_newest' : 'newest');
-document.getElementById('sortSelect').value = state.sort;
-state.view = params.get('view') || 'list';
+pageSize = Number(selectPreference('pageSizeSelect', preferences.pageSize, '30'));
+state.streamerSort = selectPreference('streamerSortSelect', params.get('streamer_sort') || preferences.streamerSort, 'count');
+const requestedSort = params.get('sort') || (initMode === 'recent' ? 'upload_newest' : preferences.sort);
+state.sort = selectPreference('sortSelect', requestedSort, 'newest');
+const requestedView = params.get('view') || preferences.view;
+state.view = ['table', 'list', 'grid'].includes(requestedView) ? requestedView : 'list';
 document.querySelectorAll('.view-btn').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
 syncChipGroup('#sourceChips', 'source', state.source);
 syncChipGroup('#dateModeChips', 'datemode', state.dateMode);

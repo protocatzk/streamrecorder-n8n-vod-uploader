@@ -37,7 +37,7 @@ aufteilt und in Telegram-Foren ablegt. Zusaetzlich archiviert der Bot Videos aus
   Archiv-Pflege (`/voduploader/archive`), Live-Einstellungen (`/voduploader/settings`)
   und Buttons zum Starten der n8n-Workflows.
 - **Öffentliche VOD-Suche (`topic-search`)**: Read-only-Webapp mit SQLite-FTS5-Volltextsuche,
-  Query-Operatoren, Streamer-Übersicht, Filter-RSS-Feeds und CSV/JSON-Export.
+  Suchoperatoren, Streamer-Profilen, Mehrfachauswahl, Filter-RSS und CSV/JSON-Export.
 - **Persistenter SQLite-State (`state.db`)**: Neustarts/Deploys verlieren weder Jobs noch
   Dashboard-Sessions; bereits hochgeladene Teile werden nach einem Abbruch übersprungen.
 - **Idempotenz & Cross-Source-Dedup**: Doppelte `/upload`-Requests erzeugen keine doppelten
@@ -184,6 +184,39 @@ Dadurch werden neu abonnierte Kanaele automatisch mitgenommen, ohne die
 Workflow-Datei anzupassen. Der Bot ist im selben Docker-Netz wie n8n
 (`n8n_n8n-network`), damit `http://vod_uploader:8080` und
 `http://n8n:5678/webhook/...` erreichbar sind.
+
+## Öffentliche VOD-Suche
+
+Im Tab **VODs** lassen sich mehrere Streamer und Plattformen auswählen. Innerhalb
+einer Gruppe genügt ein Treffer. Die Zahl neben jeder Option berücksichtigt die
+übrigen Filter und den Suchtext. Bei null Treffern zeigt die Suche, welche Filter
+sich entfernen lassen und wie viele VODs dadurch sichtbar werden.
+
+Findet die normale Suche nichts, prüft sie Streamer-Namen und Aliase auf Tippfehler.
+Ab vier Zeichen ist eine Änderung erlaubt, ab acht Zeichen sind es bis zu zwei.
+Die Suche kennzeichnet ähnliche Treffer. Phrasen in Anführungszeichen, numerische
+IDs und Suchoperatoren wie `streamer:Alice` bleiben exakt.
+
+Unter **Streamer → Profil** öffnet sich das Archiv eines Streamers. Ein Klick auf
+einen aktiven Kalendertag filtert nach Aufnahmedatum. Derselbe Klick hebt den
+Tagesfilter wieder auf. **Profil-RSS** enthält das ganze Profil, **RSS** in der
+Ergebnisleiste berücksichtigt zusätzlich die aktuellen Filter.
+
+- `?profile=topic:123` öffnet das Profil des Telegram-Topics 123.
+- `?streamer=topic:123,topic:456,user:alice` kombiniert zwei Topics und den
+  Streamer mit dem Schlüssel `alice` ohne Topic. Ältere Namensfilter bleiben gültig.
+- Ansicht, Seitengröße und Sortierung speichert die Seite im Browser. Das Uhrsymbol
+  öffnet die letzten zehn Suchbegriffe. Dort lassen sich einzelne Einträge oder
+  der gesamte Verlauf löschen. Abschalten löscht auch bestehende Einträge.
+
+Die Interaktionstests laufen mit Node.js 22 und jsdom im Projektverzeichnis.
+Die Testabhängigkeiten bleiben außerhalb des Projekts.
+
+```bash
+test_dir=$(mktemp -d)
+npm install --prefix "$test_dir" --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+NODE_PATH="$test_dir/node_modules" node --test tests/topic_search_ui.cjs
+```
 
 ## Persistenter Job-State
 

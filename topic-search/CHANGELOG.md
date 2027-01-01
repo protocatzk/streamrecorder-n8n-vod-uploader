@@ -4,6 +4,14 @@ Alle wesentlichen Änderungen an der öffentlichen VOD-Suchseite.
 
 ## [2027-01-01] – Suche und Filter
 
+### Neu
+- **Dynamische Trefferzahlen.** Die Filter zeigen, wie viele VODs zur jeweiligen Option passen, wenn alle anderen Filter aktiv bleiben.
+- **Fehlertolerante Suche.** Bei Tippfehlern in Namen und Aliasen erscheinen gekennzeichnete ähnliche Treffer.
+- **Mehrere Streamer.** Die Auswahl per Checkbox bleibt in geteilten Links, gespeicherten Filtern, RSS und Exporten erhalten.
+- **Hilfe bei null Treffern.** Direkte Links entfernen gezielt die Filter, die Treffer verhindern. Die erwartete Trefferzahl steht am Link.
+- **Verlauf und Einstellungen.** Das Uhrsymbol öffnet bis zu zehn lokale Suchbegriffe. Der Verlauf lässt sich löschen oder abschalten. Der Browser merkt sich Ansicht, Seitengröße und Sortierung.
+- **Streamer-Profile.** Eigene Links führen zu Kennzahlen, Aliasen, Plattformverteilung, Aufnahmekalender, RSS und einem durchsuchbaren VOD-Archiv.
+
 ### Behoben
 - **Filter kombinieren.** Suchoperatoren und Seitenfilter für Plattform, Quelle und Streamer gelten zusammen. Mehrere Plattformen innerhalb einer Auswahl bleiben Alternativen. Auch widersprüchliche Angaben zur Teilezahl liefern jetzt keine Treffer.
 - **Volltextsuche.** Die Suche findet Titel aus laufenden Uploads und berücksichtigt auch Suchbegriffe und Aliase in anderen Schriftsystemen. Bei umbenannten Topics aktualisiert sich der dateibasierte Index auch ohne neue VODs.
