@@ -459,6 +459,7 @@ class SearchIndex:
         self._db_sig: tuple[float, float] | None = None
         self._db_search_rev: str | None = None
         self._topics: dict[int, dict[str, Any]] = {}
+        self._topic_redirects: dict[int, int] = {}
         self._vods_by_topic: dict[int, list[dict[str, Any]]] = {}
         self._all_vods: list[dict[str, Any]] = []
         self._job_vods: list[dict[str, Any]] = []
@@ -477,8 +478,40 @@ class SearchIndex:
 
     def revision_token(self) -> str:
         rev = self._db_search_rev or self._db_sig or (self._topics_mtime, self._index_mtime, self._jobs_mtime)
-        raw = f"{self._source}:{rev}:{self._total_indexed_vods}:{len(self._topics)}"
+        raw = f"{self._source}:{rev}:{self._total_indexed_vods}:{len(self._topics)}:{len(self._topic_redirects)}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+    def resolve_topic_id(self, topic_id: int) -> int:
+        tid = int(topic_id or 0)
+        if tid <= 0 or not self._topic_redirects:
+            return tid
+        seen: set[int] = set()
+        while tid in self._topic_redirects and tid not in seen:
+            seen.add(tid)
+            tid = self._topic_redirects[tid]
+        return tid
+
+    def resolve_identity(self, identity: str) -> tuple[str, dict[str, Any] | None]:
+        raw = str(identity or "").strip()
+        if raw.startswith("topic:") and raw[6:].isdigit():
+            old_tid = int(raw[6:])
+            new_tid = self.resolve_topic_id(old_tid)
+            if new_tid != old_tid:
+                target_topic = self._topics.get(new_tid)
+                target_name = target_topic["display_name"] if target_topic else f"Topic #{new_tid}"
+                return f"topic:{new_tid}", {
+                    "from": raw,
+                    "to": f"topic:{new_tid}",
+                    "from_topic_id": old_tid,
+                    "to_topic_id": new_tid,
+                    "target_name": target_name,
+                }
+        return raw, None
+
+    def redirects_payload(self) -> dict[str, int]:
+        if not self._topic_redirects:
+            return {}
+        return {str(src): self.resolve_topic_id(src) for src in sorted(self._topic_redirects)}
 
     def _file_mtime(self, path: str) -> float | None:
         try:
@@ -613,6 +646,25 @@ class SearchIndex:
 
             topics = self._build_topics_map(chat_map or {}, topic_titles=topic_titles)
 
+            # Optionale Topic-Redirects nach Topic-Merge (Issue #18)
+            topic_redirects: dict[int, int] = {}
+            has_redirects = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_redirects'"
+            ).fetchone()
+            if has_redirects:
+                redir_rows = conn.execute(
+                    "SELECT chat_id, source_topic_id, target_topic_id FROM topic_redirects"
+                ).fetchall()
+                by_chat_redir: dict[str, dict[int, int]] = {}
+                for rr in redir_rows:
+                    src = int(rr["source_topic_id"])
+                    dst = int(rr["target_topic_id"])
+                    if src > 0 and dst > 0 and src != dst:
+                        by_chat_redir.setdefault(str(rr["chat_id"]), {})[src] = dst
+                topic_redirects = by_chat_redir.get(chosen_chat) or (
+                    next(iter(by_chat_redir.values())) if by_chat_redir else {}
+                )
+
             # 2. VODs (vod_index + laufende/noch nicht abgeschlossene jobs)
             by_topic: dict[int, dict[int, dict[str, Any]]] = {}
             unmapped_vods: dict[int, dict[str, Any]] = {}
@@ -738,6 +790,7 @@ class SearchIndex:
             # Atomarer Swap der fertigen Snapshots im Speicher.
             self._clear_snapshot_caches()
             self._topics = topics
+            self._topic_redirects = topic_redirects
             self._vods_by_topic = sorted_by_topic
             self._all_vods = all_vods
             self._job_vods = job_vods
@@ -897,6 +950,7 @@ class SearchIndex:
         )
 
         self._vods_by_topic = sorted_by_topic
+        self._topic_redirects = {}
         self._all_vods = all_vods
         self._vods_by_id = {(int(v["topic_id"]), int(v["message_id"])): v for v in all_vods}
         self._platforms = sorted(platforms_set)
@@ -1235,6 +1289,32 @@ class SearchIndex:
         lim = max(1, min(50000, int(limit)))
         topic_filter = str(topic_id or "").strip()
         profile_clean = str(profile or "").strip()
+        redirect_info: dict[str, Any] | None = None
+        if profile_clean:
+            profile_clean, redirect_info = self.resolve_identity(profile_clean)
+        if topic_filter.isdigit():
+            old_tid = int(topic_filter)
+            new_tid = self.resolve_topic_id(old_tid)
+            if new_tid != old_tid:
+                topic_filter = str(new_tid)
+                if redirect_info is None:
+                    target_topic = self._topics.get(new_tid)
+                    redirect_info = {
+                        "from": f"topic:{old_tid}",
+                        "to": f"topic:{new_tid}",
+                        "from_topic_id": old_tid,
+                        "to_topic_id": new_tid,
+                        "target_name": target_topic["display_name"] if target_topic else f"Topic #{new_tid}",
+                    }
+        if streamers:
+            resolved_streamers: set[str] = set()
+            for s in streamers:
+                resolved_s, _ = self.resolve_identity(s)
+                if s.isdigit():
+                    r_tid = self.resolve_topic_id(int(s))
+                    resolved_s = str(r_tid)
+                resolved_streamers.add(resolved_s)
+            streamers = resolved_streamers
         parts_clean = parts_filter if parts_filter in ("multi", "single") else ""
         mapping_clean = mapping if mapping in ("mapped", "unmapped") else ""
 
@@ -1372,6 +1452,8 @@ class SearchIndex:
         result = {
             "rev": self.revision_token(),
             "profile": self.get_profile(profile_clean) if profile_clean else None,
+            "redirect": redirect_info,
+            "redirects": self.redirects_payload(),
             "similar": [s["name"] for s in similar],
             "alternatives": alternatives,
             "schema_version": SCHEMA_VERSION,
@@ -1537,6 +1619,7 @@ class SearchIndex:
 
         return {
             "rev": self.revision_token(),
+            "redirects": self.redirects_payload(),
             "schema_version": SCHEMA_VERSION,
             "source": self._source,
             "query": (query or "").strip(),
@@ -1767,6 +1850,7 @@ def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] 
     q_text = (query.get("q") or "").strip()
     profile_id = (query.get("profile") or "").strip()
     if profile_id:
+        profile_id, _ = INDEX.resolve_identity(profile_id)
         profile = INDEX._directory("recorded").get(profile_id)
         if profile:
             name = profile["name"]
@@ -1780,7 +1864,7 @@ def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] 
     url_params: dict[str, str] = {}
 
     if topic_id_raw.isdigit():
-        tid = int(topic_id_raw)
+        tid = INDEX.resolve_topic_id(int(topic_id_raw))
         topic = INDEX._topics.get(tid)
         if topic:
             name = topic["display_name"]
@@ -1790,13 +1874,15 @@ def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] 
             url_params["topic_id"] = str(tid)
     if streamer:
         directory = INDEX._directory("recorded")
-        names = [directory.get(key, {}).get("name", key) for key in streamer.split(",")]
+        resolved_keys = [INDEX.resolve_identity(key.strip())[0] for key in streamer.split(",") if key.strip()]
+        names = [directory.get(key, {}).get("name", key) for key in resolved_keys]
         title_parts.append(", ".join(names[:3]) + (" …" if len(names) > 3 else ""))
         if len(names) == 1:
-            cnt = (directory[streamer]["count"] if streamer in directory
-                   else sum(1 for v in INDEX._all_vods if _matches_streamer(v, streamer)))
+            rk = resolved_keys[0]
+            cnt = (directory[rk]["count"] if rk in directory
+                   else sum(1 for v in INDEX._all_vods if _matches_streamer(v, rk)))
             desc = f"{cnt} archivierte VODs von {names[0]} im RippersArchiv."
-        url_params["streamer"] = streamer
+        url_params["streamer"] = ",".join(resolved_keys)
     if q_text:
         short_q = q_text[:48] + ("…" if len(q_text) > 48 else "")
         title_parts.append(f"Suche: {short_q}")
@@ -2134,6 +2220,11 @@ async def handle_topic_feed(request: web.Request) -> web.Response:
         topic_id = int(raw)
     except ValueError:
         return web.Response(status=400, text="Invalid topic_id")
+    resolved = INDEX.resolve_topic_id(topic_id)
+    if resolved != topic_id:
+        req_path = getattr(request, "path", "") or ""
+        base_prefix = "/search" if req_path.startswith("/search") else ""
+        return web.Response(status=301, headers={"Location": f"{base_prefix}/feed/{resolved}.xml"})
     xml_body = INDEX.topic_feed(topic_id, limit=30)
     if xml_body is None:
         return web.Response(status=404, text="Topic not found")

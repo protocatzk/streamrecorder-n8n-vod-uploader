@@ -902,6 +902,50 @@ class TopicSearchTests(unittest.TestCase):
 
         asyncio.run(_check())
 
+    def test_topic_merge_redirects_profiles_feeds_and_og(self) -> None:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = str(Path(tmpdir.name) / "state.db")
+        db = StateDB(path)
+        db.save_topics({"-10099": {"@Alice": 99, "NightOwl": 99}})
+        db.set_topic_title("-10099", 99, "Alice Unified")
+        db.record_topic_redirects("-10099", [10, 20], 99)
+        db.append_vod_index({
+            "topic_id": 99, "message_id": 501, "message_ids": [501],
+            "streamer": "Alice", "title": "Merged Show", "recorded_at": "2026-03-03",
+            "finished_at": "2026-03-03", "duration": "1:00:00", "size_mb": 500,
+            "platform": "twitch", "source": "streamrecorder",
+        })
+        db.close()
+
+        mod = _load_topic_search({"FORUM_CHAT_ID": "-10099", "STATE_DB_FILE": path})
+        mod.INDEX.refresh_if_needed()
+
+        # Profile, topic_id and streamer=topic:10 all resolve transparently to 99
+        prof = mod.INDEX.search_vods(profile="topic:10")
+        self.assertEqual(prof["total"], 1)
+        self.assertEqual(prof["profile"]["id"], "topic:99")
+        self.assertEqual(prof["redirect"]["from_topic_id"], 10)
+        self.assertEqual(prof["redirect"]["to_topic_id"], 99)
+        self.assertEqual(prof["redirects"], {"10": 99, "20": 99})
+
+        by_tid = mod.INDEX.search_vods(topic_id="20")
+        self.assertEqual(by_tid["total"], 1)
+        self.assertEqual(by_tid["redirect"]["to_topic_id"], 99)
+        self.assertEqual(mod.INDEX.search_vods(streamer="topic:10")["total"], 1)
+
+        # Dynamic OG metadata resolves redirected profile & topic_id
+        og = mod._build_dynamic_og_meta(SimpleNamespace(query={"profile": "topic:10"}))
+        self.assertIn("Alice Unified", og[0])
+        self.assertIn("profile=topic%3A99", og[2])
+
+        # RSS feed /feed/10.xml returns 301 redirect to /feed/99.xml
+        for path_in, expected_loc in [("/feed/10.xml", "/feed/99.xml"), ("/search/feed/20.xml", "/search/feed/99.xml")]:
+            req = SimpleNamespace(path=path_in, match_info={"topic_id": path_in.rsplit("/", 1)[-1].split(".")[0]})
+            resp = asyncio.run(mod.handle_topic_feed(req))
+            self.assertEqual(resp.status, 301)
+            self.assertEqual(resp.headers.get("Location"), expected_loc)
+
 
 if __name__ == "__main__":
     unittest.main()

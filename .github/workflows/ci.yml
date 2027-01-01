@@ -39,7 +39,9 @@ jobs:
           node-version: "22"
 
       - name: Check JS syntax
-        run: node --check topic-search/static/app.js
+        run: |
+          node --check topic-search/static/app.js
+          node --check vod-uploader/static/topics.js
 
       - name: Run UI interaction tests
         run: |

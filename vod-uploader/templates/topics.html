@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20261220">
+  <link rel="stylesheet" href="/voduploader/static/topics.css?v=20270101">
 </head>
 <body>
   <header class="topbar">
@@ -79,6 +79,18 @@
       </form>
     </section>
 
+    <!-- Merge status -->
+    <section class="panel" id="mergeStatusPanel" hidden>
+      <header class="panel-header panel-header-wrap">
+        <div class="panel-title-wrap">
+          <h2 class="panel-title">Topic-Merge</h2>
+          <span class="badge badge-idle" id="mergeStatusBadge">–</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="loadMergeStatus()">Status aktualisieren</button>
+      </header>
+      <div id="mergeStatusBody"></div>
+    </section>
+
     <!-- Topic table -->
     <section class="panel">
       <header class="panel-header panel-header-wrap">
@@ -87,6 +99,7 @@
           <span class="badge badge-idle" id="summary">Lade…</span>
         </div>
         <div class="table-tools">
+          <button class="btn btn-primary btn-sm" type="button" id="openMergeBtn" onclick="openMergeModal()" disabled>Zusammenführen (0)</button>
           <div class="field" id="chatSelectWrap" hidden>
             <select id="chatSelect" onchange="onChatChange()" aria-label="Forum-Chat wählen"></select>
           </div>
@@ -101,6 +114,7 @@
         <table class="data-table">
           <thead>
             <tr>
+              <th style="width: 36px;"><input type="checkbox" id="selectAllTopics" aria-label="Alle sichtbaren Topics auswählen" onchange="toggleSelectAllTopics(this.checked)"></th>
               <th>Topic</th>
               <th>Topic-ID</th>
               <th>Aliase</th>
@@ -150,9 +164,39 @@
     </div>
   </div>
 
+  <!-- Merge modal -->
+  <div class="modal-backdrop" id="mergeModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="mergeModalTitle">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title" id="mergeModalTitle">Topics in ein neues Topic zusammenführen</div>
+          <div class="modal-sub">Alle VODs werden chronologisch ins neue Topic weitergeleitet. Die alten Topics bleiben bis zum manuellen Löschen erhalten.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeMergeModal()" aria-label="Schließen">✕</button>
+      </div>
+
+      <div class="modal-section">
+        <label for="mergeTargetTitle">Name des neuen Ziel-Topics</label>
+        <div class="inline-form">
+          <input type="text" id="mergeTargetTitle" maxlength="128" placeholder="z. B. MontanaBlack" autocomplete="off">
+          <button class="btn btn-ghost" type="button" onclick="refreshMergePreview()">Vorschau prüfen</button>
+        </div>
+      </div>
+
+      <div class="modal-section" id="mergePreviewBox">
+        <p class="form-hint">Lade Vorschau…</p>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" type="button" onclick="closeMergeModal()">Abbrechen</button>
+        <button class="btn btn-primary" type="button" id="startMergeBtn" onclick="startMerge()" disabled>Neues Topic erstellen &amp; zusammenführen</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" aria-live="polite"></div>
 
   <script src="/voduploader/static/common.js?v=20261220"></script>
-  <script src="/voduploader/static/topics.js?v=20261220"></script>
+  <script src="/voduploader/static/topics.js?v=20270101"></script>
 </body>
 </html>

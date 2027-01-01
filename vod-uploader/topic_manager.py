@@ -1,3 +1,4 @@
+import asyncio
 import re
 import os
 import json
@@ -7,6 +8,28 @@ from typing import Optional, Dict
 from telethon import TelegramClient, helpers
 from telethon.tl.functions.messages import CreateForumTopicRequest, ForwardMessagesRequest
 from telethon.tl.types import MessageActionTopicCreate
+
+try:
+    from telethon.errors import FloodWaitError
+except Exception:  # pragma: no cover - stubbed test environments
+    class FloodWaitError(Exception):
+        seconds: int = 0
+
+try:
+    from telethon.tl.functions.channels import EditForumTopicRequest
+except Exception:
+    try:
+        from telethon.tl.functions.messages import EditForumTopicRequest
+    except Exception:
+        EditForumTopicRequest = None
+
+try:
+    from telethon.tl.functions.channels import DeleteTopicHistoryRequest
+except Exception:
+    try:
+        from telethon.tl.functions.messages import DeleteTopicHistoryRequest
+    except Exception:
+        DeleteTopicHistoryRequest = None
 
 logger = logging.getLogger('vod_uploader.topic_manager')
 
@@ -368,11 +391,13 @@ class TopicManager:
         to_forum_chat: int | str,
         message_ids: list[int],
         topic_id: int,
-        drop_author: bool = True
+        drop_author: bool = True,
+        max_flood_retries: int = 3,
     ) -> list[int]:
         """
         Leitet Nachrichten serverseitig in ein spezifisches Topic weiter.
         Verwendet top_msg_id für die Topic-Zuordnung und drop_author für saubere Posts.
+        Behandelt Telegram FloodWaitError automatisch.
         """
         if not message_ids:
             return []
@@ -382,27 +407,87 @@ class TopicManager:
             f"nach Forum {to_forum_chat} in Topic {topic_id} weiter (drop_author={drop_author})..."
         )
 
-        from_peer = await client.get_input_entity(from_chat)
-        to_peer = await client.get_input_entity(to_forum_chat)
-        random_ids = [helpers.generate_random_long() for _ in message_ids]
+        from_peer = await client.get_input_entity(_coerce_chat_reference(from_chat))
+        to_peer = await client.get_input_entity(_coerce_chat_reference(to_forum_chat))
 
-        result = await client(ForwardMessagesRequest(
-            from_peer=from_peer,
-            id=message_ids,
-            to_peer=to_peer,
-            top_msg_id=topic_id,
-            drop_author=drop_author,
-            random_id=random_ids
-        ))
+        result = None
+        for attempt in range(max(1, int(max_flood_retries))):
+            random_ids = [helpers.generate_random_long() for _ in message_ids]
+            try:
+                result = await client(ForwardMessagesRequest(
+                    from_peer=from_peer,
+                    id=message_ids,
+                    to_peer=to_peer,
+                    top_msg_id=topic_id,
+                    drop_author=drop_author,
+                    random_id=random_ids
+                ))
+                break
+            except FloodWaitError as exc:
+                wait_sec = max(1, int(getattr(exc, "seconds", 5) or 5)) + 1
+                if attempt + 1 >= max_flood_retries:
+                    raise
+                logger.warning(
+                    "Telegram FloodWait beim Weiterleiten in Topic %d: warte %ds (Versuch %d/%d).",
+                    topic_id,
+                    wait_sec,
+                    attempt + 1,
+                    max_flood_retries,
+                )
+                await asyncio.sleep(wait_sec)
 
         forwarded_ids = []
         for u in getattr(result, "updates", []):
             msg = getattr(u, "message", None)
             if msg and hasattr(msg, "id"):
-                forwarded_ids.append(msg.id)
+                forwarded_ids.append(int(msg.id))
+            elif hasattr(u, "id") and isinstance(getattr(u, "id", None), int):
+                if int(u.id) not in forwarded_ids:
+                    forwarded_ids.append(int(u.id))
 
         logger.info(f"Nachrichten erfolgreich in Topic {topic_id} weitergeleitet. Neue IDs: {forwarded_ids or 'OK'}")
         return forwarded_ids
+
+    async def close_forum_topic(
+        self,
+        client: TelegramClient,
+        forum_chat_id: int | str,
+        topic_id: int,
+    ) -> None:
+        """Schliesst ein Forum-Topic in Telegram (nur noch lesbar)."""
+        if EditForumTopicRequest is None:
+            raise RuntimeError("EditForumTopicRequest ist in dieser Telethon-Version nicht verfügbar.")
+        peer = await client.get_input_entity(_coerce_chat_reference(forum_chat_id))
+        try:
+            req = EditForumTopicRequest(channel=peer, topic_id=int(topic_id), closed=True)
+        except TypeError:
+            req = EditForumTopicRequest(peer=peer, topic_id=int(topic_id), closed=True)
+        await client(req)
+        logger.info(f"Forum-Topic {topic_id} in Chat {forum_chat_id} geschlossen.")
+
+    async def delete_forum_topic(
+        self,
+        client: TelegramClient,
+        forum_chat_id: int | str,
+        topic_id: int,
+    ) -> int:
+        """Loescht ein Forum-Topic inkl. Verlauf in Telegram (paginiert ueber offset)."""
+        if DeleteTopicHistoryRequest is None:
+            raise RuntimeError("DeleteTopicHistoryRequest ist in dieser Telethon-Version nicht verfügbar.")
+        peer = await client.get_input_entity(_coerce_chat_reference(forum_chat_id))
+        total_deleted = 0
+        for _ in range(200):
+            try:
+                req = DeleteTopicHistoryRequest(channel=peer, top_msg_id=int(topic_id))
+            except TypeError:
+                req = DeleteTopicHistoryRequest(peer=peer, top_msg_id=int(topic_id))
+            res = await client(req)
+            total_deleted += int(getattr(res, "pts_count", 0) or 0)
+            offset = int(getattr(res, "offset", 0) or 0)
+            if offset <= 0:
+                break
+        logger.info(f"Forum-Topic {topic_id} in Chat {forum_chat_id} gelöscht.")
+        return total_deleted
 
 
 topic_manager = TopicManager()

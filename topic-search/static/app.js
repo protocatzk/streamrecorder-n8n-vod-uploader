@@ -545,10 +545,84 @@ function renderEmpty(data) {
   document.getElementById('emptyReset')?.addEventListener('click', () => resetFilters(true));
 }
 
-function renderSimilar(names) {
+function renderSimilar(names, redirectInfo = null) {
   const notice = document.getElementById('searchNotice');
-  notice.hidden = !names?.length;
-  notice.textContent = names?.length ? 'Ähnliche Streamer gefunden · ' + names.slice(0, 4).join(', ') : '';
+  const msgs = [];
+  if (redirectInfo && redirectInfo.from_topic_id && redirectInfo.to_topic_id) {
+    const targetLabel = redirectInfo.target_name || ('Topic #' + redirectInfo.to_topic_id);
+    msgs.push(`Topic #${redirectInfo.from_topic_id} wurde mit ${targetLabel} (#${redirectInfo.to_topic_id}) zusammengeführt.`);
+  }
+  if (names?.length) {
+    msgs.push('Ähnliche Streamer gefunden · ' + names.slice(0, 4).join(', '));
+  }
+  notice.hidden = !msgs.length;
+  notice.textContent = msgs.join(' · ');
+}
+
+function applyTopicRedirects(redirects) {
+  if (!redirects || typeof redirects !== 'object') return;
+  const entries = Object.entries(redirects);
+  if (!entries.length) return;
+  const resolveTid = tid => {
+    let cur = Number(tid || 0);
+    const seen = new Set();
+    while (cur > 0 && redirects[String(cur)] && !seen.has(cur)) {
+      seen.add(cur);
+      cur = Number(redirects[String(cur)]);
+    }
+    return cur;
+  };
+  let changed = false;
+  const seenStreamers = new Set();
+  const nextStreamers = [];
+  for (const s of favorites.streamers) {
+    let next = s;
+    if (s.topic_id && redirects[String(s.topic_id)]) {
+      const targetTid = resolveTid(s.topic_id);
+      if (targetTid !== s.topic_id) {
+        next = { ...s, topic_id: targetTid, id: 'topic:' + targetTid };
+        changed = true;
+      }
+    }
+    const dedupKey = next.topic_id ? 'topic:' + next.topic_id : 'user:' + next.key;
+    if (!seenStreamers.has(dedupKey)) {
+      seenStreamers.add(dedupKey);
+      nextStreamers.push(next);
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) favorites.streamers = nextStreamers;
+
+  for (const f of favorites.filters) {
+    if (!f || typeof f.params !== 'string') continue;
+    const sp = new URLSearchParams(f.params);
+    let fChanged = false;
+    const prof = sp.get('profile');
+    if (prof && prof.startsWith('topic:') && /^\d+$/.test(prof.slice(6))) {
+      const r = resolveTid(prof.slice(6));
+      if ('topic:' + r !== prof) { sp.set('profile', 'topic:' + r); fChanged = true; }
+    }
+    const tid = sp.get('topic_id');
+    if (tid && /^\d+$/.test(tid)) {
+      const r = resolveTid(tid);
+      if (String(r) !== tid) { sp.set('topic_id', String(r)); fChanged = true; }
+    }
+    const st = sp.get('streamer');
+    if (st) {
+      const mapped = Array.from(new Set(st.split(',').map(part => {
+        const p = part.trim();
+        if (p.startsWith('topic:') && /^\d+$/.test(p.slice(6))) return 'topic:' + resolveTid(p.slice(6));
+        return p;
+      }).filter(Boolean))).join(',');
+      if (mapped !== st) { sp.set('streamer', mapped); fChanged = true; }
+    }
+    if (fChanged) {
+      f.params = sp.toString();
+      changed = true;
+    }
+  }
+  if (changed) saveFavorites();
 }
 
 function currentFilterParams() {
@@ -1774,7 +1848,13 @@ async function runQuery(opts = {}) {
       currentRev = data.rev;
       document.getElementById('updateBanner').hidden = true;
     }
-    renderSimilar(data.similar);
+    if (data.redirects) applyTopicRedirects(data.redirects);
+    if (data.redirect) {
+      if (state.profile === data.redirect.from) state.profile = data.redirect.to;
+      if (state.topicId === String(data.redirect.from_topic_id)) state.topicId = String(data.redirect.to_topic_id);
+      syncUrl(false);
+    }
+    renderSimilar(data.similar, data.redirect || null);
     if (!state.profile) void suggest(query, data, signal);
     if (state.mode === 'streamers') renderStreamers(data);
     else if (state.mode === 'stats') {

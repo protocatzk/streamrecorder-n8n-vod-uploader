@@ -2,6 +2,9 @@ let currentChat = '';
 let topicsData = { topics: [], chats: [] };
 let editingTopic = null;
 let toastTimer = null;
+let selectedTopicIds = new Set();
+let mergePreviewData = null;
+let mergePollTimer = null;
 
 function showToast(message, type) {
   const el = document.getElementById('toast');
@@ -36,6 +39,33 @@ function currentTopics() {
   });
 }
 
+function updateMergeSelectionUi() {
+  const btn = document.getElementById('openMergeBtn');
+  if (btn) {
+    btn.innerText = 'Zusammenführen (' + selectedTopicIds.size + ')';
+    btn.disabled = selectedTopicIds.size < 2;
+  }
+  const selectAll = document.getElementById('selectAllTopics');
+  if (selectAll) {
+    const visible = currentTopics();
+    selectAll.checked = visible.length > 0 && visible.every(function(t) { return selectedTopicIds.has(t.topic_id); });
+  }
+}
+
+function toggleSelectTopic(topicId, checked) {
+  if (checked) selectedTopicIds.add(topicId);
+  else selectedTopicIds.delete(topicId);
+  updateMergeSelectionUi();
+}
+
+function toggleSelectAllTopics(checked) {
+  currentTopics().forEach(function(topic) {
+    if (checked) selectedTopicIds.add(topic.topic_id);
+    else selectedTopicIds.delete(topic.topic_id);
+  });
+  renderTopics();
+}
+
 function renderTopics() {
   const topics = currentTopics();
   const body = document.getElementById('topicsBody');
@@ -44,6 +74,13 @@ function renderTopics() {
   const totalAliases = topicsData.topics.reduce(function(sum, topic) {
     return sum + topic.aliases.length;
   }, 0);
+
+  // Entferne nicht mehr vorhandene Topic-IDs aus der Auswahl
+  const validIds = new Set(topicsData.topics.map(function(t) { return t.topic_id; }));
+  Array.from(selectedTopicIds).forEach(function(id) {
+    if (!validIds.has(id)) selectedTopicIds.delete(id);
+  });
+  updateMergeSelectionUi();
 
   document.getElementById('summary').innerText =
     topicsData.topics.length + ' Topics · ' + totalAliases + ' Aliase' +
@@ -63,6 +100,7 @@ function renderTopics() {
   emptyState.hidden = true;
 
   body.innerHTML = topics.map(function(topic) {
+    const checked = selectedTopicIds.has(topic.topic_id);
     const shown = topic.aliases.slice(0, 4).map(function(alias) {
       return '<span class="chip">' + escapeHtml(alias) + '</span>';
     }).join('');
@@ -70,7 +108,9 @@ function renderTopics() {
       ? '<span class="chip chip-more">+' + (topic.aliases.length - 4) + '</span>'
       : '';
 
-    return '<tr>' +
+    return '<tr class="' + (checked ? 'is-selected' : '') + '">' +
+      '<td data-label="Auswahl"><input type="checkbox" ' + (checked ? 'checked' : '') +
+        ' aria-label="Topic ' + escapeHtml(topic.name) + ' auswählen" onchange="toggleSelectTopic(' + topic.topic_id + ', this.checked)"></td>' +
       '<td data-label="Topic"><div class="topic-name">' + escapeHtml(topic.name) + '</div></td>' +
       '<td data-label="Topic-ID"><span class="topic-id">#' + topic.topic_id + '</span></td>' +
       '<td data-label="Aliase"><div class="chips">' + shown + rest + '</div></td>' +
@@ -83,6 +123,7 @@ function renderTopics() {
       '</td>' +
     '</tr>';
   }).join('');
+  updateMergeSelectionUi();
 }
 
 function renderChats() {
@@ -111,6 +152,7 @@ async function loadTopics() {
     document.getElementById('chatInfo').innerText = 'Chat: ' + data.chat_id;
     renderChats();
     renderTopics();
+    loadMergeStatus();
   } catch (err) {
     showToast('Topics konnten nicht geladen werden: ' + err.message, 'error');
     document.getElementById('summary').innerText = 'Fehler beim Laden.';
@@ -119,7 +161,206 @@ async function loadTopics() {
 
 function onChatChange() {
   currentChat = document.getElementById('chatSelect').value;
+  selectedTopicIds.clear();
   loadTopics();
+}
+
+async function openMergeModal() {
+  if (selectedTopicIds.size < 2) return;
+  const firstId = Array.from(selectedTopicIds)[0];
+  const first = topicsData.topics.find(function(t) { return t.topic_id === firstId; });
+  document.getElementById('mergeTargetTitle').value = first ? first.name : '';
+  document.getElementById('mergeModal').hidden = false;
+  await refreshMergePreview();
+}
+
+function closeMergeModal() {
+  document.getElementById('mergeModal').hidden = true;
+  mergePreviewData = null;
+}
+
+async function refreshMergePreview() {
+  const box = document.getElementById('mergePreviewBox');
+  const startBtn = document.getElementById('startMergeBtn');
+  startBtn.disabled = true;
+  box.innerHTML = '<p class="form-hint">Prüfe Quell-Topics…</p>';
+  try {
+    const data = await apiFetch('/voduploader/api/topics/merge/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: currentChat,
+        source_topic_ids: Array.from(selectedTopicIds),
+        target_title: document.getElementById('mergeTargetTitle').value.trim(),
+      })
+    });
+    mergePreviewData = data;
+    if (!document.getElementById('mergeTargetTitle').value.trim() && data.suggested_title) {
+      document.getElementById('mergeTargetTitle').value = data.suggested_title;
+    }
+    const sourcesHtml = (data.source_topics || []).map(function(s) {
+      return '<div class="merge-src-row">' +
+        '<strong>' + escapeHtml(s.name) + '</strong> <span class="topic-id">#' + s.topic_id + '</span>' +
+        '<span class="merge-src-meta">' + s.vod_count + ' VODs · ' + s.message_count + ' Nachrichten</span>' +
+      '</div>';
+    }).join('');
+    const aliasesHtml = (data.merged_aliases || []).map(function(a) {
+      return '<span class="chip">' + escapeHtml(a) + '</span>';
+    }).join('');
+    const warnsHtml = (data.warnings || []).map(function(w) {
+      return '<div class="merge-warn">' + escapeHtml(w) + '</div>';
+    }).join('');
+    box.innerHTML =
+      '<div class="merge-summary-grid">' +
+        '<div class="merge-stat"><strong>' + data.source_topics.length + '</strong><span>Quell-Topics</span></div>' +
+        '<div class="merge-stat"><strong>' + data.total_vods + '</strong><span>VODs</span></div>' +
+        '<div class="merge-stat"><strong>' + data.total_messages + '</strong><span>Nachrichten</span></div>' +
+      '</div>' +
+      '<div class="merge-src-list">' + sourcesHtml + '</div>' +
+      '<div style="margin-top:0.65rem;"><label>Gebündelte Aliase (' + data.merged_aliases.length + ')</label><div class="chips" style="margin-top:0.35rem;">' + aliasesHtml + '</div></div>' +
+      warnsHtml;
+    startBtn.disabled = !data.can_merge || !document.getElementById('mergeTargetTitle').value.trim();
+  } catch (err) {
+    box.innerHTML = '<div class="merge-warn">' + escapeHtml(err.message) + '</div>';
+  }
+}
+
+async function startMerge() {
+  const title = document.getElementById('mergeTargetTitle').value.trim();
+  if (!title || selectedTopicIds.size < 2) return;
+  const btn = document.getElementById('startMergeBtn');
+  btn.disabled = true;
+  btn.innerText = 'Starte Merge…';
+  try {
+    await apiFetch('/voduploader/api/topics/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: currentChat,
+        source_topic_ids: Array.from(selectedTopicIds),
+        target_title: title,
+      })
+    });
+    showToast("Merge gestartet: neues Topic '" + title + "' wird befüllt.");
+    selectedTopicIds.clear();
+    closeMergeModal();
+    renderTopics();
+    await loadMergeStatus();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.innerText = 'Neues Topic erstellen & zusammenführen';
+  }
+}
+
+function renderMergeStatus(data) {
+  const panel = document.getElementById('mergeStatusPanel');
+  const badge = document.getElementById('mergeStatusBadge');
+  const body = document.getElementById('mergeStatusBody');
+  const recent = (data && data.recent) || [];
+  const relevant = recent.filter(function(j) {
+    return j.status === 'running' || j.status === 'failed' ||
+      (j.status === 'completed' && (j.cleanup_status === 'pending' || j.cleanup_status === 'partial'));
+  });
+  if (!relevant.length) {
+    panel.hidden = true;
+    clearTimeout(mergePollTimer);
+    return;
+  }
+  panel.hidden = false;
+  const hasRunning = relevant.some(function(j) { return j.status === 'running'; });
+  badge.innerText = hasRunning ? 'Läuft…' : relevant.length + ' offen';
+
+  body.innerHTML = relevant.map(function(j) {
+    const pct = j.total_vods > 0 ? Math.min(100, Math.round((j.forwarded_vods / j.total_vods) * 100)) : (j.status === 'completed' ? 100 : 0);
+    const srcText = (j.source_topic_ids || []).map(function(id) { return '#' + id; }).join(', ');
+    let actions = '';
+    if (j.status === 'running') {
+      actions = '<button class="btn btn-danger btn-sm" type="button" onclick="abortMergeJob(' + j.id + ')">Abbrechen</button>';
+    } else if (j.status === 'failed') {
+      actions =
+        '<button class="btn btn-primary btn-sm" type="button" onclick="resumeMergeJob(' + j.id + ')">Fortsetzen</button>' +
+        '<button class="btn btn-danger btn-sm" type="button" onclick="abortMergeJob(' + j.id + ')">Verwerfen</button>';
+    } else if (j.status === 'completed') {
+      actions =
+        '<button class="btn btn-ghost btn-sm" type="button" onclick="cleanupMergeJob(' + j.id + ', \'close\')">Alte Topics schließen</button>' +
+        '<button class="btn btn-danger btn-sm" type="button" onclick="cleanupMergeJob(' + j.id + ', \'delete\')">Alte Topics löschen</button>';
+    }
+    return '<div class="merge-job-card">' +
+      '<div class="merge-job-head">' +
+        '<div><strong>' + escapeHtml(j.target_title) + '</strong> <span class="topic-id">#' + j.target_topic_id + '</span>' +
+        ' <span class="merge-src-meta">aus ' + escapeHtml(srcText) + ' · ' + j.forwarded_vods + '/' + j.total_vods + ' VODs (' + pct + '%)</span></div>' +
+        '<div class="row-actions">' + actions + '</div>' +
+      '</div>' +
+      '<div class="merge-bar"><div class="merge-bar-fill" style="width:' + pct + '%;"></div></div>' +
+      (j.error ? '<div class="merge-warn" style="margin-top:0.45rem;">' + escapeHtml(j.error) + '</div>' : '') +
+    '</div>';
+  }).join('');
+
+  clearTimeout(mergePollTimer);
+  if (hasRunning) {
+    mergePollTimer = setTimeout(async function() {
+      const prevRunning = hasRunning;
+      const latest = await loadMergeStatus();
+      const stillRunning = latest && latest.active;
+      if (prevRunning && !stillRunning) loadTopics();
+    }, 2000);
+  }
+}
+
+async function loadMergeStatus() {
+  try {
+    const url = '/voduploader/api/topics/merge/status' + (currentChat ? '?chat_id=' + encodeURIComponent(currentChat) : '');
+    const data = await apiFetch(url);
+    renderMergeStatus(data);
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function resumeMergeJob(id) {
+  try {
+    await apiFetch('/voduploader/api/topics/merge/' + id + '/resume', { method: 'POST' });
+    showToast('Merge #' + id + ' wird fortgesetzt.');
+    await loadMergeStatus();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function abortMergeJob(id) {
+  if (!confirm('Merge #' + id + ' abbrechen und das unfertige neue Ziel-Topic verwerfen?\nDie alten Quell-Topics bleiben unverändert.')) return;
+  try {
+    await apiFetch('/voduploader/api/topics/merge/' + id + '/abort', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delete_target_topic: true })
+    });
+    showToast('Merge #' + id + ' abgebrochen.');
+    await loadTopics();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function cleanupMergeJob(id, action) {
+  const verb = action === 'delete' ? 'endgültig in Telegram löschen' : 'in Telegram schließen';
+  if (!confirm('Alte Quell-Topics aus Merge #' + id + ' wirklich ' + verb + '?')) return;
+  try {
+    const res = await apiFetch('/voduploader/api/topics/merge/' + id + '/cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: action })
+    });
+    const failed = (res.results || []).filter(function(r) { return !r.ok; });
+    if (failed.length) showToast('Teilweise fehlgeschlagen (' + failed.length + ' Fehler).', 'error');
+    else showToast(action === 'delete' ? 'Alte Quell-Topics gelöscht.' : 'Alte Quell-Topics geschlossen.');
+    await loadMergeStatus();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
 }
 
 document.getElementById('newCreate').addEventListener('change', function() {
@@ -313,8 +554,9 @@ async function deleteTopic(topicId) {
 }
 
 document.addEventListener('keydown', function(event) {
-  if (event.key === 'Escape' && !document.getElementById('editModal').hidden) {
-    closeEdit();
+  if (event.key === 'Escape') {
+    if (!document.getElementById('editModal').hidden) closeEdit();
+    if (!document.getElementById('mergeModal').hidden) closeMergeModal();
   }
 });
 

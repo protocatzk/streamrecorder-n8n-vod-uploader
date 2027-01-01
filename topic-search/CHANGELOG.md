@@ -5,6 +5,7 @@ Alle wesentlichen Änderungen an der öffentlichen VOD-Suchseite.
 ## [2027-01-01] – Suche, Personalisierung, Ansichten & Performance
 
 ### Neu
+- **Topic-Merge-Redirects (#18).** Zusammengeführte Topics (`topic_redirects` aus `state.db`) leiten alte Profil-/Topic-Links, OpenGraph-Vorschauen, RSS-Feeds (`/feed/<alt>.xml` → HTTP 301) und lokal gespeicherte Favoriten/Filter automatisch auf das neue Ziel-Topic um.
 - **Plattform-Ausschluss.** Über `-platform:tiktok` in der Suche oder das `−`-Symbol neben einer Plattform in der Sidebar lassen sich Plattformen gezielt ausschließen (inkl. RSS, Export und Null-Treffer-Vorschlägen).
 - **Gesehen-Status & Wiedergabeverlauf.** Geöffnete VODs werden lokal als gesehen markiert und lassen sich per `✓` umschalten. Der Filter **Nur ungesehene** blendet gesehene Treffer aus; in der **Merkliste** zeigt der Untertab **Zuletzt angesehen** den Verlauf.
 - **„Neu“-Hinweis für gemerkte Streamer.** Favorisierte Streamer erhalten ein `Neu`-Badge, sobald neue VODs hinzugekommen sind.
