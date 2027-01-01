@@ -41,7 +41,10 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def normalize_key(text: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "", str(text or "")).lower()
+    value = str(text or "")
+    # Keep existing keys in saved links, including names with umlauts.
+    key = re.sub(r"[^a-zA-Z0-9]", "", value)
+    return (key or "".join(c for c in value if c.isalnum())).lower()
 
 
 def build_topic_url(topic_id: int) -> str:
@@ -133,8 +136,7 @@ def _parse_search_query(raw_query: str) -> dict[str, Any]:
     platforms: set[str] = set()
     source = ""
     min_parts = 0
-    max_parts = 0
-    exact_parts = 0
+    max_parts: int | None = None
 
     for tok in _QUERY_TOKEN_RE.findall(str(raw_query or "")):
         low = tok.lower()
@@ -147,22 +149,18 @@ def _parse_search_query(raw_query: str) -> dict[str, Any]:
             val = tok[1:-1].strip().lower()
             if val:
                 phrases.append(val)
-                words = re.findall(r"[a-zA-Z0-9äöüÄÖÜß_]+", val)
+                words = re.findall(r"\w+", val)
                 fts_terms.extend(words[:6])
             continue
         m_parts = re.fullmatch(r"parts(>=|>|<=|<|=|:)(\d+)", low)
         if m_parts:
-            op, num_s = m_parts.group(1), int(m_parts.group(2))
-            if op == ">":
-                min_parts = max(min_parts, num_s + 1)
-            elif op == ">=":
-                min_parts = max(min_parts, num_s)
-            elif op == "<":
-                max_parts = num_s - 1 if max_parts == 0 else min(max_parts, num_s - 1)
-            elif op == "<=":
-                max_parts = num_s if max_parts == 0 else min(max_parts, num_s)
-            else:
-                exact_parts = num_s
+            op, number = m_parts.groups()
+            count = int(number)
+            if op in (">", ">=", "=", ":"):
+                min_parts = max(min_parts, count + 1 if op == ">" else count)
+            if op in ("<", "<=", "=", ":"):
+                upper = count - 1 if op == "<" else count
+                max_parts = upper if max_parts is None else min(max_parts, upper)
             continue
         if ":" in tok and not tok.startswith("-"):
             key, val = tok.split(":", 1)
@@ -185,7 +183,7 @@ def _parse_search_query(raw_query: str) -> dict[str, Any]:
             if cleaned:
                 excludes.append(cleaned)
             continue
-        words = re.findall(r"[a-zA-Z0-9äöüÄÖÜß_]+", tok)
+        words = re.findall(r"\w+", tok)
         fts_terms.extend(words)
 
     return {
@@ -197,7 +195,6 @@ def _parse_search_query(raw_query: str) -> dict[str, Any]:
         "source": source,
         "min_parts": min_parts,
         "max_parts": max_parts,
-        "exact_parts": exact_parts,
     }
 
 
@@ -206,13 +203,13 @@ def _build_fts_query(raw_query: str) -> str:
     parsed = _parse_search_query(raw_query)
     parts: list[str] = []
     for phrase in parsed["phrases"][:4]:
-        p_words = re.findall(r"[a-zA-Z0-9äöüÄÖÜß_]+", phrase)
+        p_words = re.findall(r"\w+", phrase)
         if p_words:
             parts.append('"' + " ".join(p_words) + '"')
     phrase_words = {
         w.lower()
         for ph in parsed["phrases"]
-        for w in re.findall(r"[a-zA-Z0-9äöüÄÖÜß_]+", ph)
+        for w in re.findall(r"\w+", ph)
     }
     for tok in parsed["fts_terms"]:
         if tok.lower() not in phrase_words:
@@ -227,6 +224,16 @@ def _item_search_blob(item: dict[str, Any]) -> str:
         f"{item.get('platform', '')} {item.get('source', '')} "
         f"{' '.join(item.get('aliases') or [])}"
     ).lower()
+
+
+def _matches_streamer(item: dict[str, Any], streamer: str) -> bool:
+    if streamer.isdecimal() and str(item.get("topic_id") or 0) == (streamer.lstrip("0") or "0"):
+        return True
+    key = normalize_key(streamer)
+    if key and item.get("streamer_key") == key:
+        return True
+    names = [item.get("streamer") or "", *item.get("aliases", [])]
+    return any(normalize_key(name) == key for name in names) if key else streamer in names
 
 
 def _effective_date(item: dict[str, Any], date_mode: str = "recorded") -> str:
@@ -397,6 +404,7 @@ class SearchIndex:
         self._topics: dict[int, dict[str, Any]] = {}
         self._vods_by_topic: dict[int, list[dict[str, Any]]] = {}
         self._all_vods: list[dict[str, Any]] = []
+        self._job_vods: list[dict[str, Any]] = []
         self._vods_by_id: dict[tuple[int, int], dict[str, Any]] = {}
         self._platforms: list[str] = []
         self._archive_summary: dict[str, Any] = {}
@@ -430,15 +438,17 @@ class SearchIndex:
                 if self._source == "sqlite":
                     # Vorhandenen SQLite-Snapshot bei transientem Lesefehler behalten
                     return
-        self._source = "files"
         t_mtime = self._file_mtime(TOPICS_CACHE_FILE)
-        if t_mtime != self._topics_mtime:
+        topics_changed = self._source != "files" or t_mtime != self._topics_mtime
+        self._source = "files"
+        self._db_sig = self._db_search_rev = None
+        if topics_changed:
             self._load_topics()
             self._topics_mtime = t_mtime
 
         i_mtime = self._file_mtime(VOD_INDEX_FILE)
         j_mtime = self._file_mtime(JOBS_FILE)
-        if i_mtime != self._index_mtime or j_mtime != self._jobs_mtime:
+        if topics_changed or i_mtime != self._index_mtime or j_mtime != self._jobs_mtime:
             self._load_vods()
             self._index_mtime = i_mtime
             self._jobs_mtime = j_mtime
@@ -538,14 +548,18 @@ class SearchIndex:
             # 2. VODs (vod_index + laufende/noch nicht abgeschlossene jobs)
             by_topic: dict[int, dict[int, dict[str, Any]]] = {}
             unmapped_vods: dict[int, dict[str, Any]] = {}
+            job_vods: list[dict[str, Any]] = []
 
-            def add_entry(topic_id: int, message_id: int, item: dict[str, Any]) -> None:
+            def add_entry(topic_id: int, message_id: int, item: dict[str, Any], *, from_job: bool = False) -> None:
                 if message_id <= 0:
                     return
-                if topic_id > 0:
-                    by_topic.setdefault(topic_id, {})[message_id] = item
-                else:
-                    unmapped_vods[message_id] = item
+                bucket = by_topic.setdefault(topic_id, {}) if topic_id > 0 else unmapped_vods
+                if from_job:
+                    # Only jobs missing from vod_index need a separate text search.
+                    if message_id in bucket:
+                        return
+                    job_vods.append(item)
+                bucket[message_id] = item
 
             for row in conn.execute("SELECT * FROM vod_index").fetchall():
                 tid = int(row["topic_id"])
@@ -614,6 +628,7 @@ class SearchIndex:
                             "source": payload.get("source") or "streamrecorder",
                             "parts": len(mids),
                         }, topic_meta),
+                        from_job=True,
                     )
 
             # Pruefen, ob FTS5-Tabelle existiert (read-only)
@@ -656,6 +671,7 @@ class SearchIndex:
             self._topics = topics
             self._vods_by_topic = sorted_by_topic
             self._all_vods = all_vods
+            self._job_vods = job_vods
             self._vods_by_id = {(int(v["topic_id"]), int(v["message_id"])): v for v in all_vods}
             self._platforms = sorted(platforms_set)
             self._archive_summary = self._compute_archive_summary(all_vods, topics)
@@ -815,6 +831,7 @@ class SearchIndex:
         self._vods_by_id = {(int(v["topic_id"]), int(v["message_id"])): v for v in all_vods}
         self._platforms = sorted(platforms_set)
         self._archive_summary = self._compute_archive_summary(all_vods, self._topics)
+        self._job_vods = []
         self._fts_available = False
         self._total_indexed_vods = total
 
@@ -941,7 +958,7 @@ class SearchIndex:
         mode: str = "all",
         platforms: set[str] | None = None,
         source: str = "",
-        streamer: str = "",
+        streamers: tuple[str, ...] = (),
         date_mode: str = "recorded",
         month: str = "",
         date_from: str = "",
@@ -950,38 +967,25 @@ class SearchIndex:
         size: str = "",
         multi_only: bool = False,
         min_parts: int = 0,
-        max_parts: int = 0,
-        exact_parts: int = 0,
+        max_parts: int | None = None,
     ) -> bool:
         parts = int(item.get("parts") or 1)
         if (mode == "multi" or multi_only) and parts <= 1:
             return False
-        if exact_parts > 0 and parts != exact_parts:
-            return False
         if min_parts > 0 and parts < min_parts:
             return False
-        if max_parts > 0 and parts > max_parts:
+        if max_parts is not None and parts > max_parts:
             return False
         if mode == "unmapped" and int(item.get("topic_id") or 0) > 0:
             return False
-        if platforms:
+        if platforms is not None:
             if str(item.get("platform") or "").strip().lower() not in platforms:
                 return False
         if source and source != "all":
             if str(item.get("source") or "").strip().lower() != source:
                 return False
-        if streamer:
-            s_low = streamer.strip().lower()
-            s_norm = normalize_key(streamer)
-            if s_low.isdigit() and int(item.get("topic_id") or 0) == int(s_low):
-                pass
-            elif s_norm and item.get("streamer_key") == s_norm:
-                pass
-            elif s_norm and any(normalize_key(a) == s_norm for a in item.get("aliases", [])):
-                pass
-            elif s_norm and normalize_key(item.get("streamer") or "") == s_norm:
-                pass
-            else:
+        for streamer in streamers:
+            if not _matches_streamer(item, streamer):
                 return False
         if month:
             if _effective_month(item, date_mode) != month:
@@ -1056,10 +1060,10 @@ class SearchIndex:
         target_norm = normalize_key(streamer) if streamer else normalize_key(query)
         if not target_norm:
             return None
-        if streamer and streamer.isdigit():
-            tid = int(streamer)
+        if streamer and streamer.isdecimal():
+            tid = streamer.lstrip("0") or "0"
             for s in streamers_facet:
-                if s["topic_id"] == tid:
+                if str(s["topic_id"]) == tid:
                     return s
         for s in streamers_facet:
             if s["key"] == target_norm:
@@ -1103,12 +1107,14 @@ class SearchIndex:
         parsed_q = _parse_search_query(q)
         mode_clean = (mode or "all").strip().lower()
         plat_set = {p.strip().lower() for p in (platform or "").split(",") if p.strip()}
-        if parsed_q["platforms"]:
-            plat_set = plat_set | parsed_q["platforms"]
+        # Values in one platform list are alternatives. The sidebar and query
+        # are independent constraints, including an empty intersection.
+        query_platforms = parsed_q["platforms"]
+        platforms = plat_set or query_platforms or None
+        if plat_set and query_platforms:
+            platforms = plat_set & query_platforms
         src_clean = (source or "").strip().lower()
-        if parsed_q["source"] and (not src_clean or src_clean == "all"):
-            src_clean = parsed_q["source"]
-        streamer_clean = (streamer or "").strip() or parsed_q["streamer"]
+        streamers = tuple(filter(None, ((streamer or "").strip(), parsed_q["streamer"])))
         dm_clean = "uploaded" if str(date_mode or "").strip().lower() == "uploaded" else "recorded"
         month_clean = (month or "").strip()[:7]
         d_from = _iso_to_date_str(date_from)
@@ -1127,20 +1133,19 @@ class SearchIndex:
             if pool is not None:
                 engine = "fts5"
 
-        if pool is None:
-            if has_text_terms:
-                terms_low = [t.lower() for t in parsed_q["fts_terms"]]
-                pool = [
-                    item
-                    for item in self._all_vods
-                    if all(tok in _item_search_blob(item) for tok in terms_low)
-                ]
-            else:
-                pool = list(self._all_vods)
-
-        # Topic titles and aliases can change independently of the FTS index.
-        if has_text_terms:
+        if not has_text_terms:
+            pool = list(self._all_vods)
+        else:
             terms = [term.lower() for term in parsed_q["fts_terms"]]
+            memory_items = self._all_vods if pool is None else self._job_vods
+            if pool is None:
+                pool = []
+            for item in memory_items:
+                blob = _item_search_blob(item)
+                if all(term in blob for term in terms):
+                    pool.append(item)
+
+            # Topic titles and aliases can change independently of the FTS index.
             keys = [normalize_key(term) for term in terms]
             seen = {(v["topic_id"], v["message_id"]) for v in pool}
             for tid, topic in self._topics.items():
@@ -1194,9 +1199,9 @@ class SearchIndex:
             if self._matches_filters(
                 item,
                 mode=mode_clean,
-                platforms=plat_set,
-                source="",
-                streamer=streamer_clean,
+                platforms=platforms,
+                source=parsed_q["source"],
+                streamers=streamers,
                 date_mode=dm_clean,
                 month="",
                 date_from=d_from,
@@ -1206,7 +1211,6 @@ class SearchIndex:
                 multi_only=multi_only or parts_filter == "multi",
                 min_parts=parsed_q["min_parts"],
                 max_parts=parsed_q["max_parts"],
-                exact_parts=parsed_q["exact_parts"],
             )
         ]
 
@@ -1215,7 +1219,9 @@ class SearchIndex:
         else:
             pre_month = pre_source
 
+        # Source counts include the selected month, the histogram includes the selected source.
         if month_clean:
+            pre_source = [item for item in pre_source if _effective_month(item, dm_clean) == month_clean]
             matched = [item for item in pre_month if _effective_month(item, dm_clean) == month_clean]
         else:
             matched = pre_month
@@ -1252,7 +1258,7 @@ class SearchIndex:
         facets = self._compute_facets(pre_month, pre_source, self._all_vods, date_mode=dm_clean)
         spotlight = self._find_spotlight(
             " ".join(parsed_q["fts_terms"]),
-            streamer_clean,
+            streamers[0] if streamers else "",
             facets["streamers"],
         )
 
@@ -1265,7 +1271,7 @@ class SearchIndex:
             "topic_name": next((topic["display_name"] for tid, topic in self._topics.items() if str(tid) == topic_filter), ""),
             "mode": mode_clean,
             "date_mode": dm_clean,
-            "platform": ",".join(sorted(plat_set)),
+            "platform": ",".join(sorted(platforms or ())),
             "date_from": d_from,
             "date_to": d_to,
             "month": month_clean,
@@ -1730,12 +1736,7 @@ def _build_dynamic_og_meta(request: web.Request | None) -> tuple[str, str, str] 
             url_params["topic_id"] = str(tid)
     if streamer:
         title_parts.append(streamer)
-        s_norm = normalize_key(streamer)
-        cnt = sum(
-            1 for v in INDEX._all_vods
-            if normalize_key(v.get("streamer", "")) == s_norm
-            or normalize_key(v.get("topic_display_name", "")) == s_norm
-        )
+        cnt = sum(1 for v in INDEX._all_vods if _matches_streamer(v, streamer))
         desc = f"{cnt} archivierte VODs von {streamer} im RippersArchiv."
         url_params["streamer"] = streamer
     if q_text:
@@ -1808,7 +1809,7 @@ def _render_index_html(base_prefix: str = "", request: web.Request | None = None
 
 
 def _compute_api_etag(request: web.Request) -> str:
-    rev = INDEX._db_search_rev or str(INDEX._db_sig or INDEX._total_indexed_vods)
+    rev = INDEX._db_search_rev or INDEX._db_sig or (INDEX._topics_mtime, INDEX._index_mtime, INDEX._jobs_mtime)
     path_qs = str(getattr(request, "path_qs", "") or getattr(request, "path", ""))
     digest = hashlib.sha1(f"{rev}:{INDEX._total_indexed_vods}:{path_qs}".encode("utf-8")).hexdigest()[:16]
     return f'W/"{digest}"'

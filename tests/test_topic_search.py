@@ -72,6 +72,17 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(res_files["count"], 1)
             self.assertEqual(res_files["results"][0]["vods"][0]["title"], "Legacy VOD")
 
+            # A renamed topic changes filters and API responses even at the same VOD count.
+            request = SimpleNamespace(path_qs="/api/vods?streamer=NewName")
+            old_etag = mod_files._compute_api_etag(request)
+            newer = topics_json.stat().st_mtime + 2
+            topics_json.write_text(json.dumps({"-10099": {"@NewName": 12}}), encoding="utf-8")
+            os.utime(topics_json, (newer, newer))
+            mod_files.INDEX.refresh_if_needed()
+            self.assertEqual(mod_files.INDEX.search_vods(streamer="NewName")["total"], 1)
+            self.assertEqual(mod_files.INDEX.search_vods(streamer="LegacyStreamer")["total"], 0)
+            self.assertNotEqual(mod_files._compute_api_etag(request), old_etag)
+
             # 2. SQLite Read-Only-Modus
             db = StateDB(str(db_path))
             db.save_topics({"-10099": {"@SqliteStreamer": 55}})
@@ -224,6 +235,32 @@ class TopicSearchTests(unittest.TestCase):
             self.assertIn("Late Night GTA 5 RP Special", global_xml)
             self.assertIn("Pasta &amp; Sauce", global_xml)
 
+    def test_full_text_includes_jobs_and_unicode_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = str(Path(tmpdir) / "state.db")
+            db = StateDB(path)
+            db.save_topics({"-10099": {"@Alice": 10}})
+            db.append_vod_index({
+                "topic_id": 10, "message_id": 101, "title": "Tokyo 東京", "platform": "twitch",
+            })
+            for mid in (101, 102):
+                db.upsert_job({
+                    "key": str(mid), "topic_id": 10, "forum_message_ids": [mid],
+                    "payload": {"title": "Evening Show", "platform": "youtube"},
+                })
+            db.close()
+            mod = _load_topic_search({"FORUM_CHAT_ID": "-10099", "STATE_DB_FILE": path})
+            mod.INDEX.refresh_if_needed()
+            for fts in (mod.INDEX._fts_available, False):
+                with mock.patch.object(mod.INDEX, "_fts_available", fts):
+                    for query, ids in [
+                        ("東京", [101]), ("大阪", []), ("Tokyo platform:twitch", [101]),
+                        ('"Evening Show" platform:youtube', [102]), ("Alice Evening", [102]),
+                    ]:
+                        with self.subTest(fts=fts, query=query):
+                            rows = mod.INDEX.search_vods(query)["results"]
+                            self.assertEqual([v["message_id"] for v in rows], ids)
+
     def test_archive_explorer_facets_filters_sort_pagination_and_spotlight(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vod_archive_exp_") as tmpdir:
             base = Path(tmpdir)
@@ -311,6 +348,31 @@ class TopicSearchTests(unittest.TestCase):
             self.assertEqual(mod.INDEX.search_vods("", mode="multi")["total"], 2)
             self.assertEqual(mod.INDEX.search_vods("", mode="unmapped")["total"], 1)
             self.assertEqual(mod.INDEX.search_vods("", month="2026-10")["total"], 1)
+
+            for query, filters, ids in [
+                ("platform:twitch", {"platform": "youtube"}, []),
+                ("plat:twitch,youtube", {"platform": "youtube,tiktok"}, [201]),
+                ("platform:twitch,youtube", {}, [201, 101]),
+                ("source:sr", {"source": "rss"}, []),
+                ("streamer:Alice", {"streamer": "bob"}, []),
+                ("streamer:10", {"streamer": "alice"}, [101]),
+                ("parts<1", {}, []), ("parts<=0", {}, []), ("parts=0", {}, []),
+                ("parts:1 parts=2", {}, []), ("parts>=2 parts<3", {}, [101]),
+                ("parts=2", {"parts_filter": "single"}, []),
+            ]:
+                with self.subTest(query=query, filters=filters):
+                    rows = mod.INDEX.search_vods(query, **filters)["results"]
+                    self.assertEqual([r["message_id"] for r in rows], ids)
+
+            facets = mod.INDEX.search_vods(month="2026-10", source="rss")["facets"]
+            self.assertEqual(facets["sources"], {"streamrecorder": 1, "rss": 0, "legacy": 0, "manual": 0})
+            self.assertEqual([m["key"] for m in facets["months"]], ["2026-11"])
+            req = SimpleNamespace(query={"q": "platform:twitch", "platform": "youtube", "format": "json"},
+                                  headers={}, remote="127.0.0.1")
+            export = asyncio.run(mod.handle_export(req))
+            self.assertEqual(json.loads(export.text)["results"], [])
+            feed = asyncio.run(mod.handle_filter_feed(req))
+            self.assertNotIn("<item>", feed.text)
 
             # Streamer-Filter + Spotlight
             alice = mod.INDEX.search_vods("", streamer="alice")
@@ -445,7 +507,7 @@ class TopicSearchTests(unittest.TestCase):
             base = Path(tmpdir)
             db_path = base / "state.db"
             db = StateDB(str(db_path))
-            db.save_topics({"-10099": {"@Alice": 10, "@Other_Name": 10, "@EmptyTracked": 30}})
+            db.save_topics({"-10099": {"@Alice": 10, "@Other_Name": 10, "@東京": 10, "@EmptyTracked": 30}})
             db.set_topic_title("-10099", 10, "Alice Archiv")
             db.append_vod_index({
                 "topic_id": 10,
@@ -504,6 +566,10 @@ class TopicSearchTests(unittest.TestCase):
             for query in ("@other_name", "OTHERNAME", "othername Stream", "streamer:Other_Name"):
                 self.assertEqual(mod.INDEX.search_vods(query)["total"], 1)
             self.assertEqual(mod.INDEX.get_streamers("OTHERNAME")["total"], 1)
+            self.assertEqual(mod.INDEX.get_streamers("東京")["total"], 1)
+            self.assertEqual(mod.INDEX.search_vods("streamer:東京")["total"], 1)
+            preview = mod._build_dynamic_og_meta(SimpleNamespace(query={"streamer": "Other_Name"}))
+            self.assertIn("1 archivierte VODs", preview[1])
             self.assertEqual(mod.INDEX.get_streamers("30")["results"][0]["topic_id"], 30)
 
             # Feed, export and search consume the same parameters.

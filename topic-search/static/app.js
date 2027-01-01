@@ -8,10 +8,8 @@ const exportApi = `${basePrefix}/api/export`;
 const filterFeedApi = `${basePrefix}/feed/filter.xml`;
 let pageSize = 30;
 let cachedStreamers = [];
-let streamerFilterText = '';
 let acIndex = -1;
 let acItems = [];
-let acLoaded = false;
 
 const FAV_STORAGE_KEY = 'ra_search_favorites_v1';
 
@@ -139,17 +137,17 @@ function esc(s) {
 }
 
 function highlight(text, q) {
-  const safe = esc(text);
-  // Operator-Praefixe (streamer:, platform:, source:, parts>1, -wort) beim Highlighting herausfiltern
   const cleaned = String(q || '')
-    .replace(/\b(?:streamer|platform|source|topic|date|from|to|dur|size):(?:"[^"]*"|\S+)/gi, ' ')
-    .replace(/\bparts\s*[<>]=?\s*\d+/gi, ' ')
-    .replace(/(?:^|\s)-\S+/g, ' ');
-  const tokens = cleaned.match(/[a-zA-Z0-9äöüÄÖÜß_]{2,}/g);
-  if (!tokens || !tokens.length) return safe;
+    .replace(/(?:^|\s)(?:streamer|platform|plat|source|src):(?:"[^"]*"|\S+)/gi, ' ')
+    .replace(/(?:^|\s)parts(?:[<>]=?|=|:)\d+(?=\s|$)/gi, ' ')
+    .replace(/(?:^|\s)-(?:"[^"]*"|\S+)/g, ' ');
+  const tokens = cleaned.match(/[\p{L}\p{N}_]{2,}/gu);
+  if (!tokens) return esc(text);
   const unique = Array.from(new Set(tokens.map(t => t.toLowerCase()))).slice(0, 6);
-  const pattern = unique.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return safe.replace(new RegExp(`(${pattern})`, 'ig'), '<mark>$1</mark>');
+  // Match before escaping so a search for "amp" cannot split an HTML entity.
+  const pattern = new RegExp('(' + unique.join('|') + ')', 'igu');
+  return String(text || '').split(pattern)
+    .map((part, i) => i % 2 ? '<mark>' + esc(part) + '</mark>' : esc(part)).join('');
 }
 
 function fmtSize(mb) {
@@ -183,7 +181,8 @@ function srcTag(src) {
 }
 
 function normKey(s) {
-  return String(s || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const value = String(s || '');
+  return (value.replace(/[^a-zA-Z0-9]/g, '') || value.replace(/[^\p{L}\p{N}]/gu, '')).toLowerCase();
 }
 
 function streamerAndTopicTags(v, q) {
@@ -350,17 +349,21 @@ function renderStreamerOptions(streamers) {
   if (Array.isArray(streamers)) {
     cachedStreamers = streamers;
   }
-  const q = streamerFilterText.trim().toLowerCase();
+  const q = document.getElementById('streamerFilterInput').value.trim().toLowerCase();
   const filtered = q
     ? cachedStreamers.filter(s => matchesName(q, [s.name, s.key, ...(s.aliases || [])]))
     : cachedStreamers;
-  const sig = filtered.map(s => `${s.key}:${s.count}`).join(',') + '|' + q;
+  const sig = JSON.stringify([state.streamer, filtered.map(s => [s.key, s.name, s.count])]);
   const sel = document.getElementById('streamerSelect');
   if (sig !== lastStreamerSig) {
     lastStreamerSig = sig;
     sel.innerHTML = '<option value="">Alle</option>' + filtered.map(s =>
       `<option value="${esc(s.key)}">${esc(s.name)} (${fmtNum(s.count)})</option>`
     ).join('');
+    if (state.streamer && !filtered.some(s => s.key === state.streamer)) {
+      const current = cachedStreamers.find(s => s.key === state.streamer);
+      sel.add(new Option(current?.name || state.streamer, state.streamer), 1);
+    }
   }
   sel.value = state.streamer;
 }
@@ -767,7 +770,6 @@ function renderVods(data) {
   renderStreamerOptions(data.facets?.streamers || []);
   renderHistogram(data.facets?.months || []);
   renderSpotlight(data.spotlight);
-  updateActionLinks();
 
   document.getElementById('resultCount').innerHTML = `<strong>${fmtNum(state.total)}</strong> Treffer`;
   const rows = data.results || [];
@@ -951,6 +953,7 @@ async function runQuery() {
   updateMobileFilterBtn();
   renderActiveChips();
   syncUrl();
+  if (state.mode === 'all') updateActionLinks();
 
   if (state.mode === 'favorites') {
     renderFavoritesMode();
@@ -1088,6 +1091,7 @@ async function suggest(query, data, signal) {
 // Event Bindings
 document.getElementById('qInput').addEventListener('input', e => {
   state.q = e.target.value.trim();
+  if (state.mode === 'all') updateActionLinks();
   state.offset = 0;
   hideAutocomplete();
   clearTimeout(timer);
@@ -1146,8 +1150,7 @@ document.addEventListener('click', e => {
   }
 });
 
-document.getElementById('streamerFilterInput')?.addEventListener('input', e => {
-  streamerFilterText = e.target.value || '';
+document.getElementById('streamerFilterInput').addEventListener('input', () => {
   renderStreamerOptions(null);
 });
 document.getElementById('pageSizeSelect')?.addEventListener('change', e => {
@@ -1157,6 +1160,7 @@ document.getElementById('pageSizeSelect')?.addEventListener('change', e => {
 });
 document.getElementById('shareFilterBtn')?.addEventListener('click', async () => {
   try {
+    syncUrl();
     await navigator.clipboard.writeText(window.location.href);
     showSearchToast('Filter-Link kopiert.');
   } catch (_) {
@@ -1199,22 +1203,15 @@ filterFields.forEach(field => field.addEventListener('change', () => {
   state.offset = 0;
   runQuery();
 }));
-document.getElementById('dateFrom').addEventListener('change', e => {
-  syncChipGroup('#dateQuickChips', 'range', '');
-  state.dateFrom = e.target.value;
-  state.month = '';
-  state.offset = 0;
-  syncChipGroup('#dateQuickChips', 'range', 'all');
-  runQuery();
-});
-document.getElementById('dateTo').addEventListener('change', e => {
-  syncChipGroup('#dateQuickChips', 'range', '');
-  state.dateTo = e.target.value;
-  state.month = '';
-  state.offset = 0;
-  syncChipGroup('#dateQuickChips', 'range', 'all');
-  runQuery();
-});
+for (const id of ['dateFrom', 'dateTo']) {
+  document.getElementById(id).addEventListener('change', e => {
+    state[id] = e.target.value;
+    state.month = '';
+    state.offset = 0;
+    syncChipGroup('#dateQuickChips', 'range', state.dateFrom || state.dateTo ? '' : 'all');
+    runQuery();
+  });
+}
 document.getElementById('mobileFilterBtn').addEventListener('click', () => {
   const isOpen = document.getElementById('sidebar').classList.contains('open');
   if (isOpen) closeSidebarDrawer();
@@ -1297,7 +1294,8 @@ document.getElementById('resetAllBtn').addEventListener('click', () => {
   state.dur = 'all'; state.size = 'all'; state.offset = 0;
   lastPlatSig = '';
   document.getElementById('qInput').value = '';
-  document.getElementById('streamerSelect').value = '';
+  document.getElementById('streamerFilterInput').value = '';
+  renderStreamerOptions(null);
   document.getElementById('dateFrom').value = '';
   document.getElementById('dateTo').value = '';
   filterFields.forEach(field => { field.value = ''; });
@@ -1380,7 +1378,7 @@ state.dur = params.get('dur') || 'all';
 state.size = params.get('size') || 'all';
 const initMode = params.get('mode') || 'all';
 filterFields.forEach(field => { field.value = params.get(field.id) || ''; });
-if (initMode === 'multi' || params.get('multi') === '1') document.getElementById('parts').value = 'multi';
+if (initMode === 'multi' || /^(1|true|yes)$/i.test(params.get('multi'))) document.getElementById('parts').value = 'multi';
 if (initMode === 'unmapped') document.getElementById('mapping').value = 'unmapped';
 state.streamerSort = params.get('streamer_sort') || 'count';
 document.getElementById('streamerSortSelect').value = state.streamerSort;

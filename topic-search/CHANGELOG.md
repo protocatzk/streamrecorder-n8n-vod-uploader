@@ -2,6 +2,14 @@
 
 Alle wesentlichen Änderungen an der öffentlichen VOD-Suchseite.
 
+## [2027-01-01] – Suche und Filter
+
+### Behoben
+- **Filter kombinieren.** Suchoperatoren und Seitenfilter für Plattform, Quelle und Streamer gelten zusammen. Mehrere Plattformen innerhalb einer Auswahl bleiben Alternativen. Auch widersprüchliche Angaben zur Teilezahl liefern jetzt keine Treffer.
+- **Volltextsuche.** Die Suche findet Titel aus laufenden Uploads und berücksichtigt auch Suchbegriffe und Aliase in anderen Schriftsystemen. Bei umbenannten Topics aktualisiert sich der dateibasierte Index auch ohne neue VODs.
+- **Filteranzeige.** Die Trefferzahlen je Quelle berücksichtigen den ausgewählten Monat. Manuelle Zeiträume und die Streamer-Auswahl bleiben korrekt sichtbar. Reset leert auch das Suchfeld der Streamer-Liste.
+- **Links.** Teilen, Filter-RSS und Exporte übernehmen den aktuellen Suchtext schon während der Eingabe. Die Linkvorschau zählt auch VODs, die über einen Streamer-Alias gefunden werden.
+
 ## [2026-12-30] – Gemeinsame Streamer- und Topic-Suche
 
 ### Neu
